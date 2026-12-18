@@ -1,6 +1,6 @@
 # LrexOS 要件定義書（v1.0.0）
 
-版 0.1（Phase 0 Step 2、Codex 設計レビュー前）　2026-12-18
+版 0.2（Phase 0、Codex 設計レビュー前）　2026-12-18
 
 ## 0. この文書について
 
@@ -9,7 +9,7 @@
 - 本書は LrexOS v1.0.0 の **要件の正本** とする。
 - 計画書 v0.4（[LrexOS-development-plan-v0.4.md](LrexOS-development-plan-v0.4.md)）をベースラインとし、次の 2 つを反映した。
   - Phase 0 の決定 D1〜D10（付録 A）
-  - Step 1 の技術検証の結果（[prototypes/phase0/README.md](../prototypes/phase0/README.md)。Step 3 で `architecture.md` へ移す）
+  - Step 1 の技術検証の結果（[architecture.md の付録 A](architecture.md#付録-a-phase-0-の技術検証の記録)）
 - 本書と計画書が食い違う場合は本書を優先する。計画書から具体化・修正した点は付録 B にまとめた。
 - 本書は「何を満たすか」を決める。ポートの番号の意味・形式・番号の値・手順は、各設計書（0.3）が本書を満たすように決める。
 - v1.0.0 のスコープは第 2 章で固定する。スコープを増やす変更・減らす変更は、オーナー（rex0220）の判断を得て、本書の変更履歴に記録してから行う。AI は独断でスコープを広げない。
@@ -556,7 +556,7 @@ Z80-Lens の上で動く、最小構成の Unix ライクな OS を完成させ�
 
 - **REL-01** LrexOS（`rex0220/lrexos`）と Z80-Lens は独立したリポジトリとし、リリースの周期も独立させる。〔計画 18、18.2〕
 - **REL-02** lrexos のリポジトリは、Phase 0 の完了まではローカルだけに置き、Phase 0 の完了時に GitHub に公開する。〔D1〕
-- **REL-03** lrexos のテストは、Z80-Lens の `src/core` と `src/loader` のソースを直接 import して使う。〔D3、検 1e〕
+- **REL-03** lrexos のテストは、Z80-Lens の純粋 TS の層（`src/core`・`src/loader`、Phase 2 からは `src/hostfs`）のソースを直接 import して使う。〔D3、検 1e〕
   - 参照先は `Z80_LENS_DIR`（既定は `../z80-lens`）とする。
   - 使う Z80-Lens の版はコミットの SHA を書いたファイルで固定し、CI はその SHA を取り出す。
 - **REL-04** Z80-Lens は、ビルド済みの LrexOS の成果物（OS のイメージ、記号の一覧、初期 FS、マニフェスト）を取り込んで持つ（CP/M モードと同じ方式）。〔D3、計画 22.3〕
@@ -724,3 +724,4 @@ Z80-Lens の上で動く、最小構成の Unix ライクな OS を完成させ�
 | 版 | 日付 | 内容 |
 |---|---|---|
 | 0.1 | 2026-12-18 | 計画書 v0.4、決定 D1〜D10、Step 1 の技術検証から作成（Codex 設計レビュー前） |
+| 0.2 | 2026-12-18 | REL-03 に `src/hostfs` を加えた（HostFS を Z80-Lens の `src/hostfs` に置く設計に合わせた）。技術検証の記録の参照先を `architecture.md` の付録 A に変えた |

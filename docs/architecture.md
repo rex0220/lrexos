@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.6（Phase 0 Step 5、bios.md に合わせた）　2026-12-18
+版 0.7（Phase 0 Step 6、abi-z80.md・syscall.md に合わせた）　2026-12-18
 
 ## 0. この文書について
 
@@ -215,7 +215,7 @@ program_run(path, argc, argv):
   → イメージを 0x0100 へ 256 B ずつ直接読む → 足りなければ ENOEXEC
   → k_close → BSS を 0 で埋める → 引数を 0x9F00〜へ置く
   → program_start(info)       ……アプリが動く……
-  ← 終了コード（exit・main の戻り・Ctrl-C）
+  ← 0〜255 の終了コード（exit・main の戻り）か、負のエラー番号（実行できない・Ctrl-C。syscall.md SC-05）
 ```
 
 - `program_start`（`arch/z80/syscall.s`）は、IX を積んでから、その時の SP を `kernel_sp` に覚え、SP をアプリの初めの SP にして、戻り先に `exit` を呼ぶ小さな入口を積んで、HL=`argc`・DE=`argv` で入口へ飛ぶ。
@@ -235,8 +235,8 @@ syscall_dispatch:
   1. Break が来ていれば → Ctrl-C の後始末（3.6）→ program_exit(-EINTR)
   2. 引数のブロック全体がアプリの領域にあるか（無ければ EFAULT。番号はまだ読まない）
   3. 番号を読んで振り分け（定義の無い番号は ENOSYS）
-  4. 番号ごとの引数の検査（ポインタ・長さ・文字列の範囲。順は syscall.md で決める）
-  5. k_* を呼ぶ → 戻り値（負はエラー）
+  4. 番地の引数の検査（範囲は EFAULT。パスの文字列は ENAMETOOLONG も。syscall.md 1.4）
+  5. k_* を呼ぶ（残りの引数の検査は k_* が行う。順は syscall.md 3 章の各表）→ 戻り値（負はエラー）
 ```
 
 - アプリのスタックの消費は、`call` と `rst` の戻り先の 4 B だけ。
@@ -245,7 +245,7 @@ syscall_dispatch:
 
 ### 3.5 プログラムの終わりと後始末
 
-- `program_exit(status)` は、SP を `kernel_sp` に戻し、IX を戻し、`kernel_sp` を 0 にして（アプリが動いていない印。3.4）、`program_start` から `status` を返す。`exit`・`main` の戻り・Ctrl-C のどの道も、この 1 つの手順を通る（試作の `kproto_head.s` と同じ）。アプリの領域の中身はそのまま残る（観察できる）。
+- `program_exit(status)` は、SP を `kernel_sp` に戻し、IX を戻し、`kernel_sp` を 0 にして（アプリが動いていない印。3.4）、`program_start` から `status` を返す。`status` は、0〜255 の終了コード（`exit` の引数と `main` の戻り値の下位 8 ビット）か、負のエラー番号（Ctrl-C は `-EINTR`）である（`syscall.md` SC-05）。`exit`・`main` の戻り・Ctrl-C のどの道も、この 1 つの手順を通る（試作の `kproto_head.s` と同じ）。アプリの領域の中身はそのまま残る（観察できる）。
 - **AD-06** 後始末は、組み込みコマンドの後にも外部コマンドの後にも、同じ `command_cleanup` で行う。（要件 EXE-06、SH-03）
   1. FD 3〜7 で開いているものを、すべて閉じる（HostFS のハンドルも閉じる）。
   2. FD 0〜2 は、コマンドの前に控えた中身（ふつうは `/dev/tty`）と違えば、今の中身を閉じてから控えを戻す。
@@ -265,6 +265,7 @@ syscall_dispatch:
 | アプリがシステムコールを呼ばずに回り続ける | 止まらない。Z80-Lens の Reset で戻る（制約として文書に書く） |
 
 - Break のフラグは UART の状態のビットで見る（`bios_console_break`）。
+- アプリを終えるときも、シェルの行の入力と同じく、コンソールに `^C` と改行を出す（標準出力がファイルに向いていても、コンソールに出す。`syscall.md` SC-16）。
 - Ctrl-C を扱うときは、UART の制御に `0x03`（受信 FIFO を空にする `0x01` と Break を消す `0x02`）を 1 回書く（`bios_console_cancel`）。受信してまだ読んでいない文字は、先に打ったものも含めてすべて捨てる（要件 CON-05）。
   - 理由: Z80-Lens の `sendBreak` は FIFO の最後に `0x03` を足すので、先頭が `0x03` とは限らない。FIFO が満杯なら `0x03` は入らず、フラグだけが立つ。1 文字だけ読み捨てる方式では、ほかの入力を失うか、来ない `0x03` を待って止まる。
   - テスト: 先に打った文字がある、Ctrl-C の後に打つ、FIFO が満杯、Ctrl-C を続けて 2 回、の 4 つ。
@@ -314,12 +315,14 @@ lrex:/$
 
 ```text
 k_open(path) → path_resolve（カレントディレクトリから正規化）
-             → /dev/<名前> ならデバイス表（HostFS の中身を見ない。要件 DEV-01）
+             → /dev と /dev/<名前> はデバイス表（HostFS に渡さない。要件 DEV-01）
              → それ以外は bios_fs_open（HostFS）
 ```
 
-- `/dev` そのものの `opendir` は、デバイス表から一覧を作る（HostFS の `/dev` は空のディレクトリ。`ls /` に `dev` が出るように初期 FS に置く）。
-- `/dev` の中の作成・削除は、HostFS に送らずに拒否する。
+- `/dev` と、その中のパスは、`open`・`stat`・`unlink`・`mkdir`・`opendir` のどれも、カーネルがデバイス表で答え、HostFS に渡さない（操作ごとの結果は `syscall.md` 4.1 の表）。HostFS の中身にも、接続しているかどうかにも依存しない。
+- `/dev` の `opendir` は、デバイス表から一覧を作る（HostFS のハンドルを使わない）。HostFS の `/dev` は空のディレクトリで、`ls /` に `dev` が出るように初期 FS に置く。
+- `/dev` の中に作る操作と、デバイスを消す操作は、EINVAL で拒否する。
+- ルート `/` の `stat` も、カーネルが答える（HostFS が無いときも `cd /` が動く。`syscall.md` SC-06）。
 
 ### 4.3 エラーの流れ
 
@@ -346,10 +349,11 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行 |
 | `make check` | 大きさの検査、共通の部分の検査（AD-01）、警告の検査 |
 
-- SDCC: OS は `-mz80 --opt-code-size --nostdlib --no-std-crt0 --code-loc 0xA000 --data-loc 0xF000`、アプリは `--code-loc 0x0100 --data-loc 0`。
+- SDCC: OS は `-mz80 --opt-code-size --Werror --nostdlib --no-std-crt0 --code-loc 0xA000 --data-loc 0xF000`、アプリは `--code-loc 0x0100`（データの置き場所は `executable-format.md`。設定の全体は `abi-z80.md` 8.1）。
+- libc は、1 つの関数を 1 つのオブジェクトにして `sdar` でライブラリ（`build/libc/lrexos.lib`）にまとめ、アプリは使う関数だけをリンクする（`abi-z80.md` AB-08）。
 - `.DELETE_ON_ERROR:` を置き、リンクの失敗で途中の成果物を残さない（要件 BLD-03、付録 A.2）。
 - SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。
-- 警告は出力を集めて、`abi-z80.md` に理由とともに列挙した警告（例: `main(int argc, char **argv)` の warning 323）以外があれば失敗にする（要件 BLD-04）。
+- 警告は `--Werror` で誤りにする。認める警告は `main(int argc, char **argv)` の warning 323 だけで、アプリのコンパイルにだけ `--disable-warning 323` を付ける（要件 BLD-04。`abi-z80.md` AB-07）。
 
 ### 5.2 道具
 
@@ -551,8 +555,7 @@ lrexos                                         Z80-Lens
 
 - SDCC の初期値つきの変数（`_INITIALIZER`・`_INITIALIZED`）を持つアプリで、イメージと BSS の境界をどう取るか（試作の `hello` には初期値つきの変数が無かった）。`executable-format.md` で決め、Phase 3 のテストで確かめる。
 - LRX の `stack_size` の下限の値（2.4）。`crt0` と libc の実際の使用量から `executable-format.md` で決める。
-- システムコールごとの引数の検査の順（3.4 の 4）。`syscall.md` で決める（要件 ERR-05）。
-- 乗除算の補助関数（`__mulint` など）を OS で使うか。試作の OS は使わずに書けた。libc とアプリのために `libc/arch/z80/` に置くかを `abi-z80.md` で決める。
+- 決めたもの（ここから外した）: システムコールごとの引数の検査の順は `syscall.md` 1.3 と 3 章、乗除算の補助関数の置き場所は `abi-z80.md` AB-06。
 
 ## 13. 設計の判断の一覧
 
@@ -812,3 +815,4 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消す）
 | 0.4 | 2026-12-18 | Codex 再レビュー（2 回目）の指摘を反映し、付録 B.4 に記録した。履歴の分岐の禁止を、Board が作る門（AD-14。開・過去位置・Reset が要る）にまとめ直した。立て直しの道（Reset）、内部の道の分離、`loadPackedState`・デバイスの `read`・`write`・`attach` の検査、`takeOutput` の扱い、`changeListener` の制限を足した（7.1、9 章、Z-02・Z-09）。AD-10 の条件の書き方を直した |
 | 0.5 | 2026-12-18 | Codex 再レビュー（3 回目）の指摘を反映し、付録 B.5 に記録した。7.1 の門の表を、操作ごとに 3 つの状態での可否を示す形にした。検査を「普通の変更」と「立て直しの始め」に分け、変化の知らせ先の持ち主、検査の時点（引数の検証の後）、部品を作る順、`runBatch` の拒否の優先、試作の R6 の扱いを足した（7.1、9 章、Z-09）。付録 B.3・B.4 の記録を直した |
 | 0.6 | 2026-12-18 | `bios.md` に合わせ、起動の HostFS への接続の順を「RESET の後に GET_VERSION」に直した（3.1） |
+| 0.7 | 2026-12-18 | `abi-z80.md`・`syscall.md` に合わせた。システムコールの検査の順（3.4）、終了コードと `program_run` の戻り値（3.3・3.5）、アプリを終えるときの `^C` の表示（3.6）、`/dev` とルートをカーネルが答えること（4.2）、`--Werror` と warning 323、libc のライブラリ（5.1）。12 章から、決めた 2 つを外した |

@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.13（Phase 0 Step 9、Codex 再レビュー（3 回目）の記録）　2026-12-19
+版 0.14（Phase 1 Step 1、骨組み・起動・tty の実装で決めた細部）　2026-12-19
 
 ## 0. この文書について
 
@@ -54,6 +54,7 @@
 | | `hostfs.c`・`hostfs_xfer.s` | `bios_fs_*`（HostFS のポートの手順）、`INIR` / `OTIR` の分割の転送 |
 | `kernel/` | `main.c` | 初期化の順序、起動の表示 |
 | | `tty.c` | 行の入力（エコー・BS・Ctrl-C・Ctrl-D）、改行の変換 |
+| | `klib.c` | カーネルとシェルが使う小さな関数（文字列の長さ、数を 10 進・16 進の文字にする。AD-15） |
 | | `device.c` | `/dev` のデバイス表と、各デバイスの読み書き |
 | | `fd.c` | FD の表、`k_open` などのファイルの API |
 | | `program.c` | LRX の検査と読み込み、引数の配置、実行、後始末 |
@@ -72,6 +73,11 @@
 | `tools/` | 道具 | LRX の生成、FS イメージの生成、大きさの検査、マニフェストの生成 |
 | `tests/host/` | ホストの C テスト | 共通の部分をホストの C コンパイラでテストする |
 | `tests/z80/` | Z80 の実行テスト | Z80-Lens の core で OS とアプリを動かす（Vitest） |
+
+- **AD-15** カーネルとシェルの内部の宣言は、内部のヘッダ（`kernel/kernel.h`・`shell/shell.h`）に置き、相対パスで include する（例: `#include "../kernel/kernel.h"`）。
+  - `include/lrexos/` には、libc・アプリ・道具・BIOS と共有する約束だけを置く。内部の関数（`tty_*`・`k_*`）を、アプリから見える場所に出さない。
+  - include のパスは `-Iinclude` のままで足りる（AD-01 を変えない）。
+  - 文字列の長さや数の表示のように、複数のモジュールが使う小さな関数は `kernel/klib.c` に集める。乗除算の補助関数を呼ばない書き方にする（10 進は引き算で作る。`abi-z80.md` AB-06）。
 
 ### 1.4 リポジトリの配置
 
@@ -121,13 +127,17 @@ lrexos/
 | 番地 | 中身 |
 |---|---|
 | `0x0000` | `jp boot`（起動。`reboot` と、`RST 00h` もここへ来る） |
-| `0x0008` | `jp syscall_entry`（RST 08h。ABI v1 で保証） |
+| `0x0008` | `jp syscall_entry`（RST 08h。ABI v1 で保証。システムコールを実装する Phase 3 までは `jp unexpected_rst`） |
 | `0x0010`–`0x0030` | 予約（`jp unexpected_rst`） |
 | `0x0038` | `jp unexpected_rst`（`0xFF` を実行したときなど） |
 | `0x0066` | `retn`（NMI。使わない） |
 | その他 | 予約 |
 
 - **AD-04** 予期しない RST（`0x10`〜`0x38`）は、`unexpected rst at <番地>` を表示して HALT する。割り込みが無効なので CPU は止まり、Reset で戻る（要件 BOOT-05）。壊れた状態で動き続けるより、止まった場所を観察できるほうを選ぶ。
+  - 表示は、改行の後に `unexpected rst at 0x<16 進 4 桁>` と改行（例: `unexpected rst at 0x0100`）。行の途中でも、新しい行から出る。
+  - 番地は、RST の命令そのものの番地（スタックの戻り先から 1 を引いた値）とする。`0xFF` を実行した場所が、そのまま読める。
+  - 入口では、SP を OS のスタックの初めの値（`0x0000`）に置き直してから表示する（アプリや壊れた SP のままで C の関数を呼ばない）。
+  - RST の番号（`0x10`〜`0x38` のどれか）は表示しない。番地のバイトを見れば分かる。
 - 0 ページは OS のイメージ（Intel HEX）に含める。Reset ではイメージごと置き直すので、アプリが壊しても戻る。
 
 ### 2.3 OS の大きさの検査
@@ -196,7 +206,7 @@ kmain:  bios_init（UART の Break を消す）
 
 ```text
 shell_run:
-  プロンプト → tty_read_line（行の入力。Ctrl-C なら捨ててやり直し）
+  プロンプト → tty_read_line（行の入力。Ctrl-C なら捨ててやり直し。Ctrl-D は無視。syscall.md SC-22）
   → parse_line（引数・引用符・リダイレクト。誤りなら表示して次の行へ）
   → redirect_apply（FD 0・1 を控えてから、開いたファイルに差し替える）
   → 組み込みコマンド / program_run（外部コマンド）   ※ redirect_apply が失敗したら実行しない
@@ -291,7 +301,8 @@ lrex:/$
 ```
 
 - HostFS が無いときは `Storage  : none (HostFS not found)`、版が合わないときは `Storage  : none (HostFS protocol <n> not supported)` とする。
-- 版の文字列は `VERSION` ファイルから Makefile が作る（`include/lrexos/version.h`）。`uname` も同じ文字列を使う（`LrexOS 1.0.0 z80`）。
+- 版の文字列は `VERSION` ファイルから Makefile が作る（`include/lrexos/version.h`。git に入れない）。`uname` も同じ文字列を使う（`LrexOS 1.0.0 z80`）。
+- **AD-16** `VERSION` は、開発中の Phase が出す版にする（Phase 1 の間は `0.1.0`。要件 20 章の表）。Phase を始めるときに上げる。開発中であることを示す印（`-dev` など）は付けない（起動の表示と `uname` の形を、版によって変えない）。
 - 名前（`Z80-Lens`・`Z80`・`64 KiB`）はボードと CPU の部分が持ち、共通の部分には書かない。
 - 計画 24 の「Booting kernel... OK」などの行は、実際の段階と結び付かないので出さない（AD-07）。
 
@@ -352,6 +363,8 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・マニフェスト） |
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行 |
 | `make check` | 大きさの検査、共通の部分の検査（AD-01）、警告の検査 |
+| `make link` | `external/z80-lens`（Z80-Lens の作業コピーへのリンク。AD-17） |
+| `make clean` | `obj/`・`build/` と、作ったヘッダ（`include/lrexos/version.h`）を消す |
 
 - SDCC: OS は `-mz80 --opt-code-size --Werror --nostdlib --no-std-crt0 --code-loc 0xA000 --data-loc 0xF000`、アプリは `--code-loc 0x0100 --data-loc 0`（変数の領域をコードのすぐ後ろに続けて置く。`executable-format.md` EF-07。設定の全体は `abi-z80.md` 8.1）。
 - libc は、1 つの関数を 1 つのオブジェクトにして `sdar` でライブラリ（`build/libc/lrexos.lib`）にまとめ、アプリは使う関数だけをリンクする（`abi-z80.md` AB-08）。
@@ -360,7 +373,9 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - アプリのリンクが失敗したときは、前に成功したビルドの `build/bin/<名前>.lrx` も消す（古い LRX が、初期 FS や配布物に入らないようにする）。
   - `lrx-builder` が検査で失敗したときも、同じく、前のビルドの `.lrx` を消す（`executable-format.md` 6.3）。
   - `.DELETE_ON_ERROR:` も置く（`lrx-builder` など、ほかの規則の作りかけを消す。変わっていない前のファイルは消さないので、上の 2 つは、規則が自分で消す）。
-- SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。
+- SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。SDCC を使わない目標（`test-host`・`link`・`clean`）では確かめない。
+- 途中の成果物（`.rel`・`.lst`・`.sym`・`.asm` と、リンカーの出力）は `obj/` に、使う成果物は `build/` に置く。
+- 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`）。
 - 警告は `--Werror` で誤りにする。認める警告は、`abi-z80.md` 8.2 の表のものだけとする（`main(int argc, char **argv)` の warning 323 を、アプリのコンパイルにだけ。計画 16.3 の例の warning 85 を、そのテスト用のファイルにだけ。要件 BLD-04、AB-07）。
 
 ### 5.2 道具
@@ -389,9 +404,14 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | 道具 | `tests/tools/` | LRX と FS イメージの生成、大きさの検査 |
 
 - Z80 の実行テストの土台は、試作の `Machine`（付録 A.5）を発展させた `LrexMachine` とする。
-  - 入力待ちは、入力を読む BIOS の関数の入口にブレークポイントを置き、受信 FIFO が空なら「待っている」と判断する（1 区切りの単位ではなく、命令の単位で止まる）。
+  - 入力待ちは、入力を読む BIOS の関数（`bios_console_rx_ready`。番地は `.noi` から取る）の入口にブレークポイントを置き、受信 FIFO が空で、Break も立っていなければ「待っている」と判断する（1 区切りの単位ではなく、命令の単位で止まる）。
+  - HostFS の「ある」と「版が合わない」の起動の表示は、Phase 1 では、RESET と GET_VERSION だけに答える試験用のデバイスを `0x40`〜`0x4F` に取り付けて確かめる（付録 A.1 と同じ形）。
   - Phase 1 は Z80-Lens の `cpm` モードのボードを使う。Phase 2 からは `lrexos` モードのボードを使い、HostFS は Z80-Lens の本物（core のデバイスと `src/hostfs/`）を使う。
 - lrexos のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を `@z80-lens/*` で import する（要件 REL-03。試作の `vitest.config.ts` と `tsconfig.json` の形）。
+- **AD-17** `@z80-lens/*` は `external/z80-lens/src/*` を指す。`external/z80-lens` は、手元では `make link` が作るリンク（既定は隣の `../z80-lens`。`Z80_LENS_DIR` で変えられる）、CI では `z80-lens.ref` の SHA を取り出したものとする。
+  - `make link` は、テストが使う層（Phase 1 は `src/core`・`src/loader`）が `z80-lens.ref` のコミットと違うときに、警告を出す（止めない）。Z80-Lens の作業コピーが先へ進んでいても、使う層が同じなら警告は出ない。
+  - 理由: Phase 2 からは 2 つのリポジトリを同時に直すので、手元では作業コピーをそのまま使えるほうがよい。固定した版での合格は、CI が確かめる。
+  - `npm test` は、先に `make all link` を行う（`package.json` の `pretest`）。古いイメージでテストが通ることを防ぐ。
 
 ### 6.2 CI
 
@@ -580,7 +600,7 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-01 | 共通の部分は `-Iinclude` だけでコンパイルし、SDCC の拡張が無いことを CI で検査する | 移植性（要件 BSP-05）を、人の注意ではなく機械で守る |
 | AD-02 | OS の領域を固定の境界で 3 つに分ける（コード 20 KiB・変数 3 KiB・スタック 1 KiB） | 番地が版の中で動かず、観察しやすい。実測に対して余裕がある |
 | AD-03 | OS のスタックは 1 KiB。テストで 75% を超えたら失敗 | 実測 429 B の 2 倍以上の余裕と、早めの警告 |
-| AD-04 | 予期しない RST は表示して HALT | 壊れた状態で動き続けず、止まった場所を観察できる |
+| AD-04 | 予期しない RST は、RST の命令の番地を表示して HALT | 壊れた状態で動き続けず、止まった場所を観察できる |
 | AD-05 | STATUS の `0xFF` を「HostFS が無い」に使う | 未接続のポートは `0xFF` を返すので、追加の仕組みが要らない |
 | AD-06 | 後始末は、すべてのコマンドの後に同じ手順で行う | リダイレクトとアプリの FD を、場合分けなしで漏らさず閉じる |
 | AD-07 | 起動の表示から「Booting kernel... OK」などの行を除く | 実際の段階と結び付かない表示を出さない |
@@ -591,6 +611,9 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-12 | LrexOS のための Z80-Lens の画面の変更は、Phase 5a まで別のブランチで進める | main は公開サイトに直結しているため（要件 REL-07） |
 | AD-13 | Z80-Lens v2.0.0 を Phase 5a（LrexOS v0.5.0）で出し、v2.1.0 で LrexOS v1.0.0 を取り込む | Phase 5a の完了条件が「一般の利用者が使える」ため |
 | AD-14 | `'forbid'` のボードは、Board が作って各部品に渡す門（開・過去位置・Reset が要る）で、新しい実行と状態の変更を決める。History の再生と Board の Reset は門を見ない内部の道を使う。`board.cpu` などは公開のまま残す | 公開の部品から History を通らずに実行・変更できる道を、外せない 1 つの仕組みで塞ぐ。立て直しの道（Reset）を残す。型を絞ると Z80-Lens のテストの大きな書き換えになり、`'truncate'` の動きも変わるため、門の方式にした |
+| AD-15 | カーネルとシェルの内部の宣言は `kernel/kernel.h`・`shell/shell.h` に置き、相対パスで include する。小さな共通の関数は `kernel/klib.c` に集める | 内部の関数をアプリから見える `include/lrexos/` に出さない。include のパスを増やさない |
+| AD-16 | `VERSION` は、開発中の Phase が出す版にする。開発中の印は付けない | 起動の表示と `uname` の形を、版によって変えない |
+| AD-17 | `external/z80-lens` は、手元では `make link` が作る作業コピーへのリンク、CI では `z80-lens.ref` の SHA。手元で使う層が違えば警告を出す | 2 つのリポジトリを同時に直せる。固定した版での合格は CI が確かめる |
 
 ## 付録 A. Phase 0 の技術検証の記録
 
@@ -948,3 +971,4 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消す）
 | 0.11 | 2026-12-18 | Codex 再レビュー（残りの 4 つの文書）の指摘を反映し、付録 B.7 に記録した。リダイレクトと「書き手は 1 つだけ」の決まり（3.2）、HostFS のハンドルの解放の例外（3.5、4.1）、失敗したリンクで前の `.lrx` も消すこと（5.1）を直した |
 | 0.12 | 2026-12-19 | Codex 再レビュー（2 回目）の指摘を反映し、付録 B.8 に記録した。後始末の例外に CLOSEDIR を含めた（3.5、AD-06）。`lrx-builder` が検査で失敗したときに前の `.lrx` を消すことを足した（5.1）。`lrx-builder` の検査に、入口の位置を足した（5.2） |
 | 0.13 | 2026-12-19 | Codex 再レビュー（3 回目）の結果を、付録 B.9 に記録した。本文は変えていない |
+| 0.14 | 2026-12-19 | Phase 1 Step 1（骨組み・起動・BIOS のコンソール・tty・起動の表示）の実装で決めた細部を足した。`kernel/klib.c` と内部のヘッダ（1.3、AD-15）、`0x0008` の Phase 3 までの中身と、予期しない RST の表示の形（2.2、AD-04）、シェルの行の入力と Ctrl-D（3.2）、`VERSION` の値（3.7、AD-16）、`make link`・`make clean` と成果物の置き場所（5.1）、入力待ちの検出と試験用のデバイス、`external/z80-lens` の作り方（6.1、AD-17） |

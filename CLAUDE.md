@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 0 を終えた**（要件・技術検証・詳細仕様。2026-12-19）。次は Phase 1。OS の本体のコードはまだ無い。段階が進んだら、この行を直す。
+- **今の段階: Phase 1（v0.1.0）の途中**。Phase 0（要件・技術検証・詳細仕様）は 2026-12-19 に終えた。いまは、起動・BIOS のコンソール・tty・起動の表示・プロンプトまでがある。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -85,5 +85,15 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 
 ## コマンド
 
-- Phase 0 の試作（使い捨て。Phase 1 で消す）: `prototypes/phase0/README.md` の「動かし方」。
-- Phase 1 から: `make`（ビルド）、`make check`（大きさ・共通の部分・警告の検査）、`make test-host`（ホストの C のテスト）、`npm test`（Z80 の実行テスト）。中身は `docs/architecture.md` の 5〜6 章。Phase 1 で用意したら、ここを実際の手順に直す。
+| コマンド | すること |
+|---|---|
+| `make` | OS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`）。SDCC 4.6.0 が要る |
+| `make test-host` | ホストの C のテスト（共通の部分を、テスト用の BIOS で確かめる。SDCC は要らない） |
+| `npm install`（初めの 1 回） | テストの道具（Vitest・TypeScript）を入れる |
+| `npm test` | Z80 の実行テスト。先に `make all link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`） |
+| `npm run typecheck` | テストと道具の型検査 |
+| `make clean` | `obj/`・`build/` と、作ったヘッダを消す |
+
+- `make check`（大きさ・共通の部分・警告の検査）は、Phase 1 の中で足す。足したら、この表に入れる。
+- 中身は `docs/architecture.md` の 5〜6 章。
+- Phase 0 の試作（使い捨て。Phase 1 の終わりに消す）: `prototypes/phase0/README.md` の「動かし方」。

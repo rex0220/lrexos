@@ -1,6 +1,8 @@
 node_modules/
 build/
 obj/
-# Z80-Lens への参照（scripts/link-z80-lens.sh が作るリンク、または CI が取得する作業コピー）
+# VERSION から make が作るヘッダ
+include/lrexos/version.h
+# Z80-Lens への参照（make link が作るリンク、または CI が取得する作業コピー）
 external/
 .DS_Store

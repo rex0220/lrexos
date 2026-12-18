@@ -1,6 +1,6 @@
 # HostFS プロトコル仕様（v1）
 
-版 0.8（Phase 0 Step 9、Codex 再レビューの指摘を反映）　2026-12-18
+版 0.9（Phase 0 Step 9、Codex 再レビュー（2 回目）の指摘を反映）　2026-12-19
 
 ## 0. この文書について
 
@@ -354,7 +354,7 @@
 2. 入力のデータがあれば `OTIR` で DATA に送る。
 3. COMMAND にコマンドの番号を書く。
 4. STATUS を読む。`0x00` なら成功。`0x01` なら ERROR を読み、`0x01`〜`0x7F` ならその値を、`0x00` か `0x80` 以上なら EIO を、負にして返す。STATUS がそのほかの値なら EIO を返す（`0xFF` は、HostFS が無い）。
-5. 出力のデータがあれば、LENGTH を読んで、その長さだけ `INIR` で DATA から読む。
+5. 成功で、返る値（HANDLE）や出力のデータ（LENGTH と DATA）がある操作では、DATA を読む前に、返った HANDLE と LENGTH が約束の範囲にあるかを確かめる。範囲と、外れたときの扱い（EIO とし、DATA を読まない）は、`bios.md` 6.4 の表による（表を 2 か所に持たない）。範囲の中なら、その長さだけ `INIR` で DATA から読む。READDIR の LENGTH が 0 なら、何も読まずに、一覧の終わりを返す。
 
 ### 6.2 長いデータの分け方
 
@@ -531,7 +531,7 @@ out (0x43),h / out (0x40),0x04
 | ハンドルの番号 | ファイルとディレクトリを混ぜて開け閉めした後、OPEN・OPENDIR が空いている最小の番号を返す（例: 0・1 を開き、0 を閉じてから OPENDIR すると 0） |
 | 予約のディレクトリ | `/dev/x` の OPEN（WRITE・CREATE）と MKDIR が EINVAL で、FS が変わらない。ポートからの操作の後も、Export したイメージを Import できる |
 | 分けた転送 | 空きが 255・256・257 B のときに 512 B を書く（ゲストの BIOS が書けた合計を返す。HP-11） |
-| 複数のハンドルと位置 | 同じファイルを READ だけで 2 つ開ける（位置は別）。READ で開いているファイルを WRITE のあるモード（WRITE、WRITE と TRUNCATE、WRITE と APPEND、READ と WRITE）で開くと EBUSY。WRITE のあるモードで開いているファイルを、READ でも WRITE でも開くと EBUSY。EBUSY では、大きさ・内容・ハンドルの表が変わらない。閉じた後は開ける。1 つのハンドルでの APPEND、SEEK |
+| 複数のハンドルと位置 | 同じファイルを READ だけで 2 つ開ける（位置は別）。READ で開いているファイルを WRITE のあるモード（WRITE、WRITE と TRUNCATE、WRITE と APPEND、READ と WRITE）で開くと EBUSY。WRITE のあるモードで開いているファイルを、READ でも WRITE でも開くと EBUSY。EBUSY では、大きさ・内容・ハンドルの表が変わらない。閉じた後は開ける。ハンドルが 16 個とも使用中のときに、開いているファイルを WRITE のあるモードで開くと、EMFILE ではなく EBUSY（4.4 の表の順）。CLOSE・CLOSEDIR が失敗した（INTERNAL）ハンドルは、表に残り、開いているものとして数える。1 つのハンドルでの APPEND、SEEK |
 | 上限 | 7 章の各行の、上限ちょうどと 1 つ超え |
 | 未接続 | デバイスが無いときに STATUS が `0xFF`、ゲストが起動してシェルを出す |
 | 履歴 | 記録済みの Step / Run と履歴の移動で、デバイスの read / write が呼ばれず、ファイルの木・ハンドル・位置が変わらない（OPEN・READ・READDIR・CLOSE・WRITE・SEEK を含む記録で）。過去位置での `board.io.read(0x42)`・`board.io.write(0x40, 0x01)`・デバイスの `reset()` が、状態を変えずに拒否される |
@@ -570,3 +570,4 @@ out (0x43),h / out (0x40),0x04
 | 0.6 | 2026-12-18 | `bios.md` に合わせ、接続の手順（RESET の後に GET_VERSION）と、RESET・GET_VERSION・STATUS の値を将来の版でも変えないことを足した（4.3） |
 | 0.7 | 2026-12-18 | Codex 設計レビュー（architecture.md 付録 B.6）の指摘を反映した。開いているファイルを TRUNCATE で開くと EBUSY にした（4.4、HP-04、5 章、11 章。要件 FS-09）。これに合わせて、HP-05 を守りの規則とした |
 | 0.8 | 2026-12-18 | Codex 再レビュー（architecture.md 付録 B.7）の指摘を反映した。オーナーの判断で、開ける組み合わせを「読むだけのハンドルをいくつか」か「書くハンドルを 1 つだけ」にした（4.4、HP-04、HP-05、5 章、11 章。0.7 の「TRUNCATE だけ EBUSY」を置き換えた。要件 FS-09）。ゲスト側の手順で、ERROR が 0 の失敗と、WRITE の返った長さが 0 の場合を EIO にした（6.1・6.2。`bios.md` 6.4 と同じ） |
+| 0.9 | 2026-12-19 | Codex 再レビュー（2 回目。architecture.md 付録 B.8）の指摘を反映した。ゲスト側の手順に、DATA を読む前の返った値の検査を足した（6.1。範囲は `bios.md` 6.4）。11 章に、EBUSY と EMFILE の順と、閉じるのに失敗したハンドルのテストを足した。プロトコルの動きは変えていない |

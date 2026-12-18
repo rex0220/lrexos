@@ -1,0 +1,490 @@
+diff --git a/src/core/board/board.ts b/src/core/board/board.ts
+index 93f8840..5b8ba9f 100644
+--- a/src/core/board/board.ts
++++ b/src/core/board/board.ts
+@@ -18,6 +18,7 @@ import { LedArray } from '../devices/led-array';
+ import { SevenSegmentDisplay } from '../devices/seven-segment-display';
+ import { Uart } from '../devices/uart';
+ import { History } from '../history/history';
++import type { BranchPolicy } from '../history/history';
+ 
+ /** ボードのメモリマップ（固定）: ROM 0x0000–0x3FFF / RAM 0x4000–0xFFFF。 */
+ export const STANDARD_MEMORY_MAP: readonly MemoryRegion[] = Object.freeze([
+@@ -48,6 +49,8 @@ export interface BoardOptions {
+   mode?: BoardMode;
+   /** 履歴に持つ命令数の上限。既定は 10,000。 */
+   historyCapacity?: number;
++  /** 試作: 履歴の分岐の扱い（本番は `mode === 'lrexos'` で `'forbid'` にする）。 */
++  historyBranchPolicy?: BranchPolicy;
+ }
+ 
+ /**
+@@ -224,7 +227,10 @@ export class Board {
+       this.cpu,
+       this.memory,
+       devices,
+-      historyCapacity === undefined ? {} : { capacity: historyCapacity },
++      {
++        ...(historyCapacity === undefined ? {} : { capacity: historyCapacity }),
++        ...(options.historyBranchPolicy === undefined ? {} : { branchPolicy: options.historyBranchPolicy }),
++      },
+     );
+   }
+ 
+@@ -250,6 +256,7 @@ export class Board {
+   loadProgram(image: ProgramImage): void {
+     // ここから先は、検査を通った写しだけを使う（`image` を読み直さない）。
+     const { segments, entry } = checkProgramImage(image);
++    this.history.assertMayChangeBoard('Loading a program');
+ 
+     this.memory.clear();
+     for (const segment of segments) {
+@@ -271,6 +278,7 @@ export class Board {
+    * 過去の位置で呼んだ場合、メモリはその位置の内容のままになる。
+    */
+   reset(): void {
++    this.history.assertMayChangeBoard('Reset');
+     this.cpu.reset();
+     this.cpu.setState({ PC: this.entryAddress });
+     this.uart.reset();
+diff --git a/src/core/devices/device.ts b/src/core/devices/device.ts
+index 54f57d3..31350c8 100644
+--- a/src/core/devices/device.ts
++++ b/src/core/devices/device.ts
+@@ -39,6 +39,15 @@ export interface Device<State> extends IODevice {
+    */
+   changeListener: DeviceChangeListener | undefined;
+ 
++  /**
++   * ホスト側の入力（人の操作・ホストからのファイルの差し替えなど）が、状態を変える前に最初に呼ぶ検査。
++   * 例外を投げたら、何も変えずに、その例外をそのまま伝える。
++   *
++   * 履歴が設定する（分岐を禁止しているときに、過去の位置なら `PastPositionError` を投げる）。
++   * CPU の読み書き（`read` / `write`）と `reset()` は呼ばない。
++   */
++  hostInputGuard: (() => void) | undefined;
++
+   /** 電源投入時の状態に戻す。変化は届けない（呼ぶ側が、履歴ごと消すこと）。 */
+   reset(): void;
+ 
+diff --git a/src/core/devices/dip-switch.ts b/src/core/devices/dip-switch.ts
+index 21dd463..cde1789 100644
+--- a/src/core/devices/dip-switch.ts
++++ b/src/core/devices/dip-switch.ts
+@@ -24,6 +24,7 @@ export interface DipSwitchOptions {
+ export class DipSwitch implements Device<DipSwitchState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+   private readonly initialValue: number;
+   private current: number;
+ 
+@@ -53,6 +54,7 @@ export class DipSwitch implements Device<DipSwitchState> {
+    * @throws `value` が 0x00–0xFF の整数でない場合（値は変わらない）。
+    */
+   setValue(value: number): void {
++    this.hostInputGuard?.();
+     assertValidByte(value, 'DIP switch value');
+     this.change(value);
+   }
+@@ -63,6 +65,7 @@ export class DipSwitch implements Device<DipSwitchState> {
+    * @throws `bit` が 0〜7 の整数でない場合（値は変わらない）。
+    */
+   toggle(bit: number): void {
++    this.hostInputGuard?.();
+     assertValidSwitch(bit);
+     this.change(this.current ^ (1 << bit));
+   }
+diff --git a/src/core/devices/disk-controller.ts b/src/core/devices/disk-controller.ts
+index c440c70..8f117c5 100644
+--- a/src/core/devices/disk-controller.ts
++++ b/src/core/devices/disk-controller.ts
+@@ -99,6 +99,7 @@ export interface DiskControllerOptions {
+ export class DiskController implements Device<DiskControllerState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+ 
+   private readonly basePort: number;
+   private drive = 0;
+@@ -334,6 +335,7 @@ export class DiskController implements Device<DiskControllerState> {
+    * @throws `drive` が 0・1 でない、`bytes` の長さが `DISK_MEDIUM_SIZE` でない場合（何も変わらない）。
+    */
+   setMedium(drive: number, bytes: Uint8Array): void {
++    this.hostInputGuard?.();
+     assertValidDrive(drive);
+     if (bytes.length !== DISK_MEDIUM_SIZE) {
+       throw new RangeError(`Disk image must be ${DISK_MEDIUM_SIZE} bytes: ${bytes.length}`);
+diff --git a/src/core/devices/key-input.ts b/src/core/devices/key-input.ts
+index 3480963..5fc314c 100644
+--- a/src/core/devices/key-input.ts
++++ b/src/core/devices/key-input.ts
+@@ -36,6 +36,7 @@ export interface KeyInputOptions {
+ export class KeyInput implements Device<KeyInputState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+   private current = 0x00;
+ 
+   constructor(options: KeyInputOptions = {}) {
+@@ -59,6 +60,7 @@ export class KeyInput implements Device<KeyInputState> {
+    * @throws `value` が 0x00–0xFF の整数でない場合（値は変わらない）。
+    */
+   setValue(value: number): void {
++    this.hostInputGuard?.();
+     assertValidByte(value, 'Key input value');
+     this.change(value);
+   }
+@@ -69,6 +71,7 @@ export class KeyInput implements Device<KeyInputState> {
+    * @throws `bit` が 0〜7 の整数でない場合（値は変わらない）。
+    */
+   setKey(bit: number, pressed: boolean): void {
++    this.hostInputGuard?.();
+     assertValidKey(bit);
+     const mask = 1 << bit;
+     this.change(pressed ? this.current | mask : this.current & ~mask & 0xFF);
+diff --git a/src/core/devices/led-array.ts b/src/core/devices/led-array.ts
+index 6b1feca..99cdc3a 100644
+--- a/src/core/devices/led-array.ts
++++ b/src/core/devices/led-array.ts
+@@ -22,6 +22,7 @@ export interface LedArrayOptions {
+ export class LedArray implements Device<LedArrayState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+   private latch = 0x00;
+ 
+   constructor(options: LedArrayOptions = {}) {
+diff --git a/src/core/devices/seven-segment-display.ts b/src/core/devices/seven-segment-display.ts
+index 2442551..c2fafe5 100644
+--- a/src/core/devices/seven-segment-display.ts
++++ b/src/core/devices/seven-segment-display.ts
+@@ -44,6 +44,7 @@ export interface SevenSegmentDisplayOptions {
+ export class SevenSegmentDisplay implements Device<SevenSegmentDisplayState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+   private readonly basePort: number;
+   private readonly segments = new Uint8Array(SEVEN_SEGMENT_DIGIT_COUNT);
+ 
+diff --git a/src/core/devices/uart.ts b/src/core/devices/uart.ts
+index f57552c..8d6ccd5 100644
+--- a/src/core/devices/uart.ts
++++ b/src/core/devices/uart.ts
+@@ -104,6 +104,7 @@ export interface UartOptions {
+ export class Uart implements Device<UartState> {
+   readonly ports: readonly number[];
+   changeListener: DeviceChangeListener | undefined;
++  hostInputGuard: (() => void) | undefined;
+   private readonly dataPort: number;
+   private readonly statusPort: number;
+   private readonly rx: ByteQueue;
+@@ -258,6 +259,7 @@ export class Uart implements Device<UartState> {
+    * @throws 0x00–0xFF の整数でない値が含まれる場合（1 バイトも入れない）。
+    */
+   receive(data: number | ArrayLike<number>): number {
++    this.hostInputGuard?.();
+     const bytes = typeof data === 'number' ? [data] : Array.from(data);
+     for (const [index, value] of bytes.entries()) {
+       assertValidByte(value, `UART receive data[${index}]`);
+@@ -306,6 +308,7 @@ export class Uart implements Device<UartState> {
+    * （`rxDroppedCount` に数える）、フラグは必ず立つ。
+    */
+   sendBreak(): void {
++    this.hostInputGuard?.();
+     // ほかの変化と同じく、状態を変えてから届ける（届いた側が見る UART は、変化の後のもの）。
+     const wasDetected = this.breakDetected;
+     this.breakDetected = true;
+diff --git a/src/core/history/history.ts b/src/core/history/history.ts
+index 6dffb51..31f64e7 100644
+--- a/src/core/history/history.ts
++++ b/src/core/history/history.ts
+@@ -36,9 +36,27 @@ const PACKED_PC = CPU_STATE_KEYS.indexOf('PC');
+ /** 履歴に持つ命令数の既定値（要件 5.1 の「5,000〜10,000 ステップ」の上限）。 */
+ export const DEFAULT_HISTORY_CAPACITY = 10_000;
+ 
++/**
++ * 過去の位置で、ボードの状態を変える操作（人の入力・記録の停止・Reset など）が来たときの扱い。
++ *
++ * - `'truncate'`: 先の記録を捨てて、その位置を最新にする（分岐する）。標準・CP/M モード（既定）
++ * - `'forbid'`: 断る（`PastPositionError`）。巻き戻らない機器（HostFS）を持つ LrexOS モード
++ */
++export type BranchPolicy = 'truncate' | 'forbid';
++
++/** 分岐を禁止しているときに、過去の位置でボードの状態を変えようとした。 */
++export class PastPositionError extends Error {
++  constructor(operation: string) {
++    super(`${operation} is not allowed at a past history position`);
++    this.name = 'PastPositionError';
++  }
++}
++
+ export interface HistoryOptions {
+   /** 持つ命令数の上限。既定は 10,000。越えたら古い記録から捨てる。 */
+   capacity?: number;
++  /** 過去の位置での変更の扱い。既定は `'truncate'`。 */
++  branchPolicy?: BranchPolicy;
+ }
+ 
+ /** 記録の種類（`StepStatus` のうち、記録するもの。割り込みの受け付けは、種類ごとに分ける）。 */
+@@ -71,6 +89,7 @@ function statusCodeOf(trace: StepTrace): number {
+  */
+ export class History {
+   readonly capacity: number;
++  readonly branchPolicy: BranchPolicy;
+ 
+   // --- リング。記録 1 件を、種類ごとの型付き配列の決まった幅に置く ---
+   /** 実行前の状態（`packState` の形）。 */
+@@ -130,6 +149,11 @@ export class History {
+       throw new RangeError(`History capacity must be a positive integer: ${capacity}`);
+     }
+     this.capacity = capacity;
++    const branchPolicy = options.branchPolicy ?? 'truncate';
++    if (branchPolicy !== 'truncate' && branchPolicy !== 'forbid') {
++      throw new RangeError(`History branch policy must be truncate or forbid: ${describeValue(branchPolicy)}`);
++    }
++    this.branchPolicy = branchPolicy;
+     this.states = new Uint16Array(capacity * PACKED_STATE_LENGTH);
+     this.accessKind = new Uint8Array(capacity * MAX_STEP_ACCESSES);
+     this.accessAddress = new Uint16Array(capacity * MAX_STEP_ACCESSES);
+@@ -140,8 +164,16 @@ export class History {
+     this.tStates = new Uint8Array(capacity);
+     this.deviceChanges = new Array<DeviceChange[] | undefined>(capacity).fill(undefined);
+     this.attachListeners(this.listener);
++    for (const device of devices) {
++      device.hostInputGuard = this.hostInputGuard;
++    }
+   }
+ 
++  /** デバイスのホスト側の入力が、状態を変える前に呼ぶ検査（`Device.hostInputGuard`）。 */
++  private readonly hostInputGuard = (): void => {
++    this.assertMayChangeBoard('Host input');
++  };
++
+   // -------------------------------------------------------------------------
+   // 状態の読み出し
+   // -------------------------------------------------------------------------
+@@ -194,6 +226,7 @@ export class History {
+     if (recording === this.isRecording) {
+       return;
+     }
++    this.assertMayChangeBoard('Changing history recording');
+     this.isRecording = recording;
+     this.clear();
+     this.attachListeners(recording ? this.listener : undefined);
+@@ -220,6 +253,15 @@ export class History {
+     this.pending = [];
+   }
+ 
++  /**
++   * 分岐を禁止しているとき、過去の位置なら `PastPositionError` を投げる（ボードを変える操作の前に呼ぶ）。
++   */
++  assertMayChangeBoard(operation: string): void {
++    if (this.branchPolicy === 'forbid' && this.cursor < this.count) {
++      throw new PastPositionError(operation);
++    }
++  }
++
+   // -------------------------------------------------------------------------
+   // 先へ進む
+   // -------------------------------------------------------------------------
+@@ -570,6 +612,12 @@ export class History {
+     // 命令の実行の外で届いた変化は、人の入力。
+     // 過去の位置で入った場合、そこから先の記録は「この入力が無かった場合」のものなので、捨てる。
+     if (this.cursor < this.count) {
++      if (this.branchPolicy === 'forbid') {
++        // 方式 B では、ここへは来ない（入力は、状態を変える前に hostInputGuard で断っている）。
++        // 来たら、検査を呼ばないデバイスがある（作りの誤り）。最後の砦として打ち消して止める。
++        change.undo();
++        throw new Error('History: a device changed state at a past position without calling hostInputGuard');
++      }
+       this.truncate();
+     }
+     if (this.count === 0) {
+diff --git a/src/core/index.ts b/src/core/index.ts
+index 944d63f..0dc3076 100644
+--- a/src/core/index.ts
++++ b/src/core/index.ts
+@@ -111,8 +111,8 @@ export type {
+   SevenSegmentDisplayState,
+ } from './devices/seven-segment-display';
+ 
+-export { DEFAULT_HISTORY_CAPACITY, History } from './history/history';
+-export type { HistoryOptions } from './history/history';
++export { DEFAULT_HISTORY_CAPACITY, History, PastPositionError } from './history/history';
++export type { BranchPolicy, HistoryOptions } from './history/history';
+ export type { HistoryQuery, RegisterTarget } from './history/search';
+ 
+ export { Board, CPM_MEMORY_MAP, INTERRUPT_BUS_VALUE, STANDARD_MEMORY_MAP, memoryMapOf } from './board/board';
+diff --git a/tests/core/history/branch-policy.test.ts b/tests/core/history/branch-policy.test.ts
+new file mode 100644
+index 0000000..aca5254
+--- /dev/null
++++ b/tests/core/history/branch-policy.test.ts
+@@ -0,0 +1,166 @@
++// LrexOS Phase 0 / 1d（後半）: 分岐の禁止（branchPolicy 'forbid'）の 2 つの方式を、同じ要求で比べる。
++//
++// 要求: 分岐を禁止したボードでは、過去の位置で「ボードを変える操作」を必ず断り（PastPositionError）、
++//       断った後のボード（CPU・メモリ・機器・ディスクの中身・履歴）は、操作の前と 1 バイトも違わない。
++//
++// 方式 A: 入力を当ててから、届いた DeviceChange を undo() で打ち消して断る（History だけを変える）
++// 方式 B: 機器が状態を変える前に hostInputGuard を呼び、そこで断る（Device に検査の口を足す）
++import { describe, expect, it } from 'vitest';
++import {
++  Board,
++  History,
++  MappedMemory,
++  PastPositionError,
++  PortIOBus,
++  Uart,
++  Z80Cpu,
++  runBatch,
++} from '../../../src/core';
++import type { Device, DeviceChangeListener } from '../../../src/core';
++
++// LD HL,0x8000 / loop: INC (HL) / INC HL / JR loop
++const PROGRAM = [0x21, 0x00, 0x80, 0x34, 0x23, 0x18, 0xFC];
++
++function boardAtPast(policy: 'truncate' | 'forbid' = 'forbid'): Board {
++  const board = new Board({ mode: 'cpm', historyBranchPolicy: policy });
++  board.loadProgram({ segments: [{ address: 0, bytes: PROGRAM }], entry: 0 });
++  board.uart.receive([0x31, 0x32]);
++  runBatch(board, { maxSteps: 60 });
++  board.history.seek(20);
++  return board;
++}
++
++function snapshot(board: Board): unknown {
++  const memory = Array.from({ length: 0x10000 }, (_, address) => board.memory.peek(address));
++  const disk = board.disk;
++  return {
++    cpu: board.cpu.getState(),
++    memory,
++    uart: board.uart.getState(),
++    rx: board.uart.peekReceived(),
++    dip: board.dip.value,
++    leds: board.leds.value,
++    disk: disk?.getState(),
++    medium0: disk?.readMedium(0),
++    medium1: disk?.readMedium(1),
++    history: { length: board.history.length, position: board.history.position, recording: board.history.recording },
++  };
++}
++
++function expectRefusedWithoutTrace(board: Board, operation: () => unknown): void {
++  const before = snapshot(board);
++  expect(operation).toThrow(PastPositionError);
++  expect(snapshot(board)).toEqual(before);
++}
++
++describe('要求: 過去の位置で、人の入力を断り、何も残さない', () => {
++  it('R1 UART へ文字を送る', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.uart.receive([0x41, 0x42]));
++  });
++
++  it('R2 Break を送る（Break の印がまだ無いとき）', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.uart.sendBreak());
++  });
++
++  it('R3 Break を送る（Break の印がすでにあるとき）', () => {
++    const board = new Board({ mode: 'cpm', historyBranchPolicy: 'forbid' });
++    board.loadProgram({ segments: [{ address: 0, bytes: PROGRAM }], entry: 0 });
++    board.uart.sendBreak();
++    runBatch(board, { maxSteps: 60 });
++    board.history.seek(20);
++    expectRefusedWithoutTrace(board, () => board.uart.sendBreak());
++  });
++
++  it('R4 DIP スイッチを切り替える', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.dip.toggle(0));
++  });
++
++  it('R5 DIP スイッチに、今と同じ値を置く（状態が変わらない操作も、同じく断る）', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.dip.setValue(board.dip.value));
++  });
++});
++
++describe('要求: 過去の位置で、巻き戻らない中身（ディスク・HostFS）のホスト側の変更を断り、何も残さない', () => {
++  it('R6 ディスクを入れ替える（中身と版の番号も変わらない）', () => {
++    const board = boardAtPast();
++    const disk = board.disk!;
++    const blank = new Uint8Array(disk.readMedium(1).length).fill(0x00);
++    expectRefusedWithoutTrace(board, () => disk.setMedium(1, blank));
++  });
++
++  it('R7 HostFS の形の機器（DeviceChange を出さない）に、ホストがファイルを置く', () => {
++    // HostFS と同じく、中身を巻き戻さず、DeviceChange を出さない機器。
++    class HostFileStore implements Device<{ readonly count: number }> {
++      readonly ports = [0x40];
++      changeListener: DeviceChangeListener | undefined;
++      hostInputGuard: (() => void) | undefined;
++      readonly files = new Map<string, number[]>();
++      putFile(name: string, bytes: number[]): void {
++        this.hostInputGuard?.();
++        this.files.set(name, bytes);
++      }
++      read(): number {
++        return 0xFF;
++      }
++      reset(): void {}
++      getState(): { readonly count: number } {
++        return { count: this.files.size };
++      }
++    }
++    const memory = new MappedMemory([{ start: 0, size: 0x10000, kind: 'ram', name: 'RAM' }]);
++    const io = new PortIOBus();
++    const uart = new Uart();
++    const store = new HostFileStore();
++    io.attach(uart.ports, uart);
++    io.attach(store.ports, store);
++    const cpu = new Z80Cpu(memory, io);
++    const history = new History(cpu, memory, [uart, store], { branchPolicy: 'forbid' });
++    memory.load(0, PROGRAM);
++    for (let step = 0; step < 40; step++) {
++      history.advance();
++    }
++    history.seek(10);
++    expect(() => store.putFile('/home/a.txt', [1, 2, 3])).toThrow(PastPositionError);
++    expect(store.files.size).toBe(0);
++  });
++});
++
++describe('要求: 過去の位置で、ボード全体を変える操作を断る', () => {
++  it('R8 記録を止める', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.history.setRecording(false));
++  });
++
++  it('R9 Reset', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.reset());
++  });
++
++  it('R10 プログラムを置く', () => {
++    const board = boardAtPast();
++    expectRefusedWithoutTrace(board, () => board.loadProgram({ segments: [{ address: 0, bytes: [0x76] }], entry: 0 }));
++  });
++});
++
++describe('許すこと（変わらない動き）', () => {
++  it('R11 過去の位置からの Step / Run（記録の再生）と、最新の位置での入力', () => {
++    const board = boardAtPast();
++    board.step();
++    runBatch(board, { maxSteps: board.history.length - board.history.position });
++    expect(board.history.isAtLatest).toBe(true);
++    expect(board.uart.receive([0x41])).toBe(1);
++    board.dip.toggle(3);
++    expect(board.dip.value).toBe(0x08);
++  });
++
++  it('R12 既定（truncate）のボードは、今までどおり、過去の位置の入力で先の記録を捨てる', () => {
++    const board = boardAtPast('truncate');
++    board.uart.receive([0x41]);
++    expect(board.history.length).toBe(20);
++    expect(board.history.isAtLatest).toBe(true);
++  });
++});

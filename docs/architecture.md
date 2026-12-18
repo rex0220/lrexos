@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.7（Phase 0 Step 6、abi-z80.md・syscall.md に合わせた）　2026-12-18
+版 0.8（Phase 0 Step 7、executable-format.md に合わせた）　2026-12-18
 
 ## 0. この文書について
 
@@ -170,7 +170,8 @@ lrexos/
 
 - 引数の領域は、`argv` の配列（最大 17 個 × 2 B）と文字列（最大 127 B と NUL）が入る 256 B とする（要件 MEM-05）。
 - OS は、`load + image_size + bss_size + stack_size ≤ 0x9F00` を 32 ビットで計算して検査する（試作と同じ）。
-- `stack_size` には下限を設ける。`program_start` が初めに積む戻り先の 2 B と、システムコールの `call`・`rst` の 4 B と、`crt0` が使う分を含む値を `executable-format.md` で決め、OS のローダーと `lrx-builder.ts` の両方で検査する（下限より小さければ ENOEXEC）。下限が無いと、例えば `image_size=0x9E00`・`stack_size=0` の LRX が検査を通り、起動の時にイメージの最後を壊す。
+- `stack_size` には下限（64 バイト。`executable-format.md` EF-06）を設け、OS のローダーと `lrx-builder.ts` の両方で検査する（下限より小さければ ENOEXEC）。下限が無いと、例えば `image_size=0x9E00`・`stack_size=0` の LRX が検査を通り、起動の時にイメージの最後を壊す。`lrx-builder.ts` の既定の値は 1,024 バイトとする。
+- 初期値つきの変数は、初期値をイメージに持ち、アプリの crt0 が起動の時に BSS の中の置き場所へ写す（`executable-format.md` EF-05）。
 - 動的なメモリ確保（`malloc`）は v1.0 では提供しない（要件 MEM-04）。
 
 ## 3. 動作の流れ
@@ -349,7 +350,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行 |
 | `make check` | 大きさの検査、共通の部分の検査（AD-01）、警告の検査 |
 
-- SDCC: OS は `-mz80 --opt-code-size --Werror --nostdlib --no-std-crt0 --code-loc 0xA000 --data-loc 0xF000`、アプリは `--code-loc 0x0100`（データの置き場所は `executable-format.md`。設定の全体は `abi-z80.md` 8.1）。
+- SDCC: OS は `-mz80 --opt-code-size --Werror --nostdlib --no-std-crt0 --code-loc 0xA000 --data-loc 0xF000`、アプリは `--code-loc 0x0100 --data-loc 0`（変数の領域をコードのすぐ後ろに続けて置く。`executable-format.md` EF-07。設定の全体は `abi-z80.md` 8.1）。
 - libc は、1 つの関数を 1 つのオブジェクトにして `sdar` でライブラリ（`build/libc/lrexos.lib`）にまとめ、アプリは使う関数だけをリンクする（`abi-z80.md` AB-08）。
 - `.DELETE_ON_ERROR:` を置き、リンクの失敗で途中の成果物を残さない（要件 BLD-03、付録 A.2）。
 - SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。
@@ -553,9 +554,16 @@ lrexos                                         Z80-Lens
 
 ## 12. Phase 0 の後に残る確認
 
-- SDCC の初期値つきの変数（`_INITIALIZER`・`_INITIALIZED`）を持つアプリで、イメージと BSS の境界をどう取るか（試作の `hello` には初期値つきの変数が無かった）。`executable-format.md` で決め、Phase 3 のテストで確かめる。
-- LRX の `stack_size` の下限の値（2.4）。`crt0` と libc の実際の使用量から `executable-format.md` で決める。
-- 決めたもの（ここから外した）: システムコールごとの引数の検査の順は `syscall.md` 1.3 と 3 章、乗除算の補助関数の置き場所は `abi-z80.md` AB-06。
+Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに挙げた 4 つは、次の文書で決めた。
+
+| 項目 | 決めた場所 |
+|---|---|
+| 初期値つきの変数を持つアプリの、イメージと BSS の境界 | `executable-format.md` 6.1・6.2（EF-05、EF-07。確認用のアプリを試作のカーネルで動かして確かめた） |
+| LRX の `stack_size` の下限の値 | `executable-format.md` 7 章（EF-06。64 バイト） |
+| システムコールごとの引数の検査の順 | `syscall.md` 1.3 と 3 章 |
+| 乗除算の補助関数の置き場所 | `abi-z80.md` AB-06 |
+
+- Phase 3 で、本物の crt0・libc・`lrx-builder` を使って、もう一度テストで確かめる（`executable-format.md` 8 章）。
 
 ## 13. 設計の判断の一覧
 
@@ -816,3 +824,4 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消す）
 | 0.5 | 2026-12-18 | Codex 再レビュー（3 回目）の指摘を反映し、付録 B.5 に記録した。7.1 の門の表を、操作ごとに 3 つの状態での可否を示す形にした。検査を「普通の変更」と「立て直しの始め」に分け、変化の知らせ先の持ち主、検査の時点（引数の検証の後）、部品を作る順、`runBatch` の拒否の優先、試作の R6 の扱いを足した（7.1、9 章、Z-09）。付録 B.3・B.4 の記録を直した |
 | 0.6 | 2026-12-18 | `bios.md` に合わせ、起動の HostFS への接続の順を「RESET の後に GET_VERSION」に直した（3.1） |
 | 0.7 | 2026-12-18 | `abi-z80.md`・`syscall.md` に合わせた。システムコールの検査の順（3.4）、終了コードと `program_run` の戻り値（3.3・3.5）、アプリを終えるときの `^C` の表示（3.6）、`/dev` とルートをカーネルが答えること（4.2）、`--Werror` と warning 323、libc のライブラリ（5.1）。12 章から、決めた 2 つを外した |
+| 0.8 | 2026-12-18 | `executable-format.md` に合わせた。`stack_size` の下限の値と初期値つきの変数（2.4）、アプリの `--data-loc 0`（5.1）。12 章を、残した項目が無いことと、決めた場所の表に直した |

@@ -1,6 +1,6 @@
 # システムコールと最小 C ライブラリの仕様
 
-版 0.1（Phase 0 Step 6、Codex 設計レビュー前）　2026-12-18
+版 0.2（Phase 0 Step 7、executable-format.md に合わせた。Codex 設計レビュー前）　2026-12-18
 
 ## 0. この文書について
 
@@ -440,7 +440,7 @@
 | 16 | EBUSY | `Resource busy` | HostFS（開いているファイルの `unlink`） |
 | 17 | EEXIST | `File exists` | HostFS、`/dev` |
 | 20 | ENOTDIR | `Not a directory` | HostFS、`/dev`、シェル（`cd`） |
-| 21 | EISDIR | `Is a directory` | HostFS、`/dev` |
+| 21 | EISDIR | `Is a directory` | HostFS、`/dev`、ローダー（ディレクトリを実行しようとした） |
 | 22 | EINVAL | `Invalid argument` | パスの解決、フラグ、長さ、`/dev`、`/dev/led`、HostFS |
 | 24 | EMFILE | `Too many open files` | カーネル（FD）。HostFS（ハンドル。FD の数のほうが少ないので、普通は起きない） |
 | 28 | ENOSPC | `No space left on device` | HostFS |
@@ -611,3 +611,4 @@
 | 版 | 日付 | 内容 |
 |---|---|---|
 | 0.1 | 2026-12-18 | 要件 0.7・architecture.md 0.6・hostfs-protocol.md 0.6・bios.md 0.1 から作成（Codex 設計レビュー前） |
+| 0.2 | 2026-12-18 | `executable-format.md` に合わせ、EISDIR を返すところにローダーを足した（5 章） |

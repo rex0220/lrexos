@@ -14,7 +14,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | 文書 | 決めること | ID |
 |---|---|---|
 | `docs/requirements.md` | **要件の正本**。v1.0.0 のスコープ（2 章） | `SH-03` など |
-| `docs/architecture.md` | 全体の設計、メモリの配置、流れ、Z80-Lens への要求、Phase 0 の検証とレビューの記録（付録） | `AD-`・`Z-` |
+| `docs/architecture.md` | 全体の設計、メモリの配置、流れ、Z80-Lens への要求、Phase 0 の検証とレビューの記録（付録 A・B）、各 Phase の大きさとスタックの実測（付録 C） | `AD-`・`Z-` |
 | `docs/hostfs-protocol.md` | HostFS のポートとコマンド、FS イメージ（JSON） | `HP-` |
 | `docs/bios.md` | BIOS の API | `BD-` |
 | `docs/abi-z80.md` | Z80 の ABI v1、SDCC の補助関数、警告 | `AB-` |
@@ -87,13 +87,13 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 
 | コマンド | すること |
 |---|---|
-| `make` | OS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`）。SDCC 4.6.0 が要る |
+| `make` | OS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt`）。SDCC 4.6.0 と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
+| `make check` | 大きさと配置、共通の部分（SDCC の拡張と include）、警告の設定を検査する |
 | `make test-host` | ホストの C のテスト（共通の部分を、テスト用の BIOS で確かめる。SDCC は要らない） |
 | `npm install`（初めの 1 回） | テストの道具（Vitest・TypeScript）を入れる |
-| `npm test` | Z80 の実行テスト。先に `make all link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`） |
+| `npm test` | Z80 の実行テストと、道具・ビルドのテスト。先に `make all link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`）。スタックの実測を `build/stack.txt` に書く |
 | `npm run typecheck` | テストと道具の型検査 |
 | `make clean` | `obj/`・`build/` と、作ったヘッダを消す |
 
-- `make check`（大きさ・共通の部分・警告の検査）は、Phase 1 の中で足す。足したら、この表に入れる。
 - 中身は `docs/architecture.md` の 5〜6 章。
 - Phase 0 の試作（使い捨て。Phase 1 の終わりに消す）: `prototypes/phase0/README.md` の「動かし方」。

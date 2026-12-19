@@ -133,7 +133,23 @@ export class LrexMachine {
     return lf(this.run().text);
   }
 
-  /** OS のスタックの使用量（バイト）。起動の前に埋めた値が、書き換わったいちばん下の番地から測る。 */
+  /**
+   * スタックの、今使っていない部分（SP より下）を埋め直す。この後の stackUsed は、ここから後の動きで
+   * いちばん深くなったところを返す。whole なら、領域の全体を埋める（OS がスタックを初めから使い直す場面の前に使う）。
+   * OS が入力を待って止まっているときに呼ぶ（割り込みは無いので、SP より下に生きている値は無い）。
+   */
+  refillStack(whole = false): void {
+    const end = whole ? KSTACK_END : this.board.cpu.getState().SP;
+    if (end < KSTACK_START || end > KSTACK_END) {
+      throw new Error(`SP is outside the OS stack: 0x${end.toString(16)}`);
+    }
+    this.board.memory.load(KSTACK_START, new Array<number>(end - KSTACK_START).fill(STACK_FILL));
+  }
+
+  /**
+   * OS のスタックの使用量（バイト）。埋めた値が書き換わった、いちばん下の番地から測る。
+   * いちばん深いところに積まれた値が、たまたま埋めた値（0xAA）と同じだと、その分だけ小さく出る。
+   */
   stackUsed(): number {
     for (let address = KSTACK_START; address < KSTACK_END; address++) {
       if (this.board.memory.peek(address) !== STACK_FILL) {

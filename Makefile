@@ -2,10 +2,14 @@
 #
 # LrexOS のビルド（SDCC 4.6.0 と sdasz80。docs/architecture.md の 5 章）。
 #
-#   make            OS のイメージ（build/lrexos.ihx）と、記号の一覧（.noi）、リンカーのマップ（.map）
+#   make            OS のイメージ（build/lrexos.ihx）、記号の一覧（.noi）、リンカーのマップ（.map）、
+#                   大きさの報告（build/size.txt）。大きさと配置が決まりに外れると、失敗する
+#   make check      大きさと配置、共通の部分（SDCC の拡張と include）、警告の設定を検査する
 #   make test-host  共通の部分を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
 #   make link       Z80-Lens の作業コピーへのリンク（external/z80-lens）を作る。npm test の前に要る
 #   make clean      obj/ と build/ と、作ったヘッダを消す
+#
+# 途中の成果物の置き場所（OBJ）と、成果物の置き場所（BUILD）は、変えられる（ビルドのテストが使う）。
 #
 # SDCC に付属するライブラリはリンクしない（--nostdlib）。足りない補助関数があると、リンクが
 # 未定義の記号で失敗する。そのときは、リンクの途中の成果物を残さない（要件 BLD-03）。
@@ -13,12 +17,16 @@
 SDCC   ?= sdcc
 SDAS   ?= sdasz80
 HOSTCC ?= cc
+NODE   ?= node
+
+OBJ   ?= obj
+BUILD ?= build
 
 VERSION := $(shell cat VERSION)
 
 # ---- SDCC の版（要件 BLD-01）。SDCC を使わない目標では確かめない ----
 SDCC_REQUIRED := 4.6.0
-NO_SDCC_GOALS := clean link test-host
+NO_SDCC_GOALS := clean link test-host check-common check-warnings
 ifneq ($(filter-out $(NO_SDCC_GOALS),$(or $(MAKECMDGOALS),all)),)
 SDCC_VERSION := $(shell $(SDCC) --version 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) \#.*/\1/p' | head -1)
 ifneq ($(SDCC_VERSION),$(SDCC_REQUIRED))
@@ -45,14 +53,14 @@ COMMON_C   := $(KERNEL_C) $(SHELL_C)
 GENERATED_H := include/lrexos/version.h
 HEADERS     := $(wildcard include/lrexos/*.h kernel/*.h shell/*.h boards/z80-lens/*.h) $(GENERATED_H)
 
-KERNEL_OBJS := $(ARCH_ASM:%.s=obj/%.rel) $(BOARD_C:%.c=obj/%.rel) $(COMMON_C:%.c=obj/%.rel)
+KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel test-host link clean
+.PHONY: all kernel check check-size check-common check-warnings test-host link clean
 
 all: kernel
 
-kernel: build/lrexos.ihx
+kernel: $(BUILD)/lrexos.ihx $(BUILD)/size.txt
 
 # ---- 版のヘッダ（docs/architecture.md の 3.7）----
 $(GENERATED_H): VERSION Makefile
@@ -64,27 +72,65 @@ $(GENERATED_H): VERSION Makefile
 	  '#endif' > $@
 
 # ---- コンパイル ----
-obj/%.rel: %.s Makefile
+$(OBJ)/%.rel: %.s Makefile
 	@mkdir -p $(dir $@)
 	$(SDAS) $(ASFLAGS) $@ $<
 
-obj/%.rel: %.c $(HEADERS) Makefile
+$(OBJ)/%.rel: %.c $(HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(CFLAGS) -c $< -o $@
 
 # ---- リンク ----
 # SDCC は、未定義の記号でリンクが失敗しても .ihx・.noi・.map・.lk を残す（実測）。
 # 失敗したら、この 4 つと、前のビルドの成果物を消してから、失敗で終わる。
-LINK_SIDE := obj/lrexos.ihx obj/lrexos.noi obj/lrexos.map obj/lrexos.lk
-KERNEL_OUT := build/lrexos.ihx build/lrexos.noi build/lrexos.map
+LINK_SIDE  := $(OBJ)/lrexos.ihx $(OBJ)/lrexos.noi $(OBJ)/lrexos.map $(OBJ)/lrexos.lk
+KERNEL_OUT := $(BUILD)/lrexos.ihx $(BUILD)/lrexos.noi $(BUILD)/lrexos.map $(BUILD)/size.txt
 
-build/lrexos.ihx: $(KERNEL_OBJS)
-	@mkdir -p build
+$(BUILD)/lrexos.ihx: $(KERNEL_OBJS)
+	@mkdir -p $(BUILD)
 	@rm -f $(LINK_SIDE) $(KERNEL_OUT)
-	$(SDCC) $(LDFLAGS) --code-loc $(OS_CODE_LOC) --data-loc $(OS_DATA_LOC) -o obj/lrexos.ihx $(KERNEL_OBJS) \
+	$(SDCC) $(LDFLAGS) --code-loc $(OS_CODE_LOC) --data-loc $(OS_DATA_LOC) -o $(OBJ)/lrexos.ihx $(KERNEL_OBJS) \
 	  || { rm -f $(LINK_SIDE) $(KERNEL_OUT); exit 1; }
-	cp obj/lrexos.noi obj/lrexos.map build/
-	cp obj/lrexos.ihx $@
+	cp $(OBJ)/lrexos.noi $(OBJ)/lrexos.map $(BUILD)/
+	cp $(OBJ)/lrexos.ihx $@
+
+# ---- 大きさと配置の検査（docs/architecture.md の 2.3。要件 MEM-02、BLD-05、MSR-01）----
+# 決まりに外れると失敗し、報告のファイルは残らない（報告は、画面に出る）。
+$(BUILD)/size.txt: $(BUILD)/lrexos.ihx tools/check-size.ts VERSION
+	$(NODE) tools/check-size.ts $(BUILD)/lrexos.map $(BUILD)/lrexos.noi $(BUILD)/lrexos.ihx $@ $(VERSION)
+
+# ---- 検査（要件 BLD-04、BLD-05、BSP-05）----
+check: check-size check-common check-warnings
+	@echo "check: OK"
+
+check-size: $(BUILD)/size.txt
+	@cat $(BUILD)/size.txt
+
+# 共通の部分（docs/architecture.md の AD-01）: SDCC の拡張を使わない。include するのは、
+# <stdint.h>・<stddef.h>・<lrexos/*.h> と、共通の部分の自分たちのヘッダだけ（boards/ と arch/ を見ない）。
+# 注釈の中でも、SDCC の拡張の語を書かない（この検査は、注釈を見分けない）。
+COMMON_DIRS    := $(wildcard kernel fs shell include)
+SDCC_EXTENSION := (^|[^A-Za-z0-9_])__(sfr|at|naked|asm)([^A-Za-z0-9_]|$$)
+INCLUDE_LINE   := ^[[:space:]]*\#[[:space:]]*include
+INCLUDE_OK     := include[[:space:]]*(<(stdint|stddef)\.h>|<lrexos/[a-z0-9_]+\.h>|"(\.\./(kernel|fs|shell)/)?[a-z0-9_]+\.h")
+
+check-common:
+	@found=$$(grep -rnE '$(SDCC_EXTENSION)' $(COMMON_DIRS)); if [ -n "$$found" ]; then \
+	  echo "$$found" >&2; echo "check: 共通の部分に、SDCC の拡張があります（要件 BSP-05）" >&2; exit 1; fi
+	@found=$$(grep -rnE '$(INCLUDE_LINE)' $(COMMON_DIRS) | grep -vE '$(INCLUDE_OK)'); if [ -n "$$found" ]; then \
+	  echo "$$found" >&2; echo "check: 共通の部分が、認めていないヘッダを include しています（要件 BSP-01）" >&2; exit 1; fi
+	@echo "check-common: OK ($(COMMON_DIRS))"
+
+# 警告（docs/abi-z80.md の 8.2）: OS は --Werror で、警告を消す指定を 1 つも持たない。
+OS_DIRS := $(wildcard arch boards kernel fs shell include)
+
+check-warnings:
+	@case " $(CFLAGS) " in *" --Werror "*) ;; *) echo "check: OS の CFLAGS に --Werror がありません" >&2; exit 1;; esac
+	@case " $(CFLAGS) $(LDFLAGS) " in *disable-warning*) \
+	  echo "check: OS のビルドに --disable-warning があります（docs/abi-z80.md の 8.2 の表に無い）" >&2; exit 1;; esac
+	@found=$$(grep -rnE '\#[[:space:]]*pragma' $(OS_DIRS)); if [ -n "$$found" ]; then \
+	  echo "$$found" >&2; echo "check: OS のソースに #pragma があります（警告を消す指定は認めない）" >&2; exit 1; fi
+	@echo "check-warnings: OK"
 
 # ---- ホストの C のテスト（docs/architecture.md の 6.1。要件 BSP-05、TST-01）----
 HOST_CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude
@@ -96,10 +142,10 @@ HOST_SRC_error := kernel/error.c
 HOST_SRC_parse := shell/parse.c
 HOST_SRC_shell := $(COMMON_C)
 HOST_NAMES     := tty error parse shell
-HOST_TESTS     := $(HOST_NAMES:%=build/host/test_%)
+HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%)
 
 define HOST_TEST_RULE
-build/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) $$(HEADERS) $$(HOST_HDRS) Makefile
+$$(BUILD)/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) $$(HEADERS) $$(HOST_HDRS) Makefile
 	@mkdir -p $$(dir $$@)
 	$$(HOSTCC) $$(HOST_CFLAGS) -o $$@ tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))
 endef
@@ -125,4 +171,4 @@ link:
 	    echo "link: 警告: Z80-Lens の作業コピーの $(Z80_LENS_LAYERS) が、z80-lens.ref ($${ref}) と違います" >&2; fi
 
 clean:
-	rm -rf obj build $(GENERATED_H)
+	rm -rf $(OBJ) $(BUILD) $(GENERATED_H)

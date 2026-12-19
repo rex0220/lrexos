@@ -7,7 +7,7 @@ C 言語を主体とし、CPU 固有の部分だけをアセンブラで書き�
 最初の動作プラットフォームは、ブラウザーで動く Z80 シミュレーター [Z80-Lens](https://github.com/rex0220/z80-lens) です。
 Linux や POSIX との互換ではなく、OS 全体を読んで、動かして、変えて、観察できる規模を目指します。
 
-> **現在の状況: Phase 1（v0.1.0）の実装まで。**
+> **現在の状況: Phase 1（v0.1.0）完了。**
 > Z80-Lens の core の上で、ヘッドレスのテストとして起動し、起動の表示を出して、常駐シェルで `help`・`echo`・`reboot` が動きます。
 > ファイル・リダイレクト・外部プログラムはまだありません（Phase 2〜4）。Z80-Lens のブラウザーの画面でも、まだ動きません（Phase 5a）。
 > 仕様は [docs/](docs/) にあります。入口は [docs/requirements.md](docs/requirements.md)（要件）と [docs/architecture.md](docs/architecture.md)（全体の設計）です。

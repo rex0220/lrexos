@@ -3,6 +3,7 @@
  * tty のテスト（kernel/tty.c）。docs/syscall.md の 4.2・6 章（SC-14、SC-16、SC-18）、
  * 要件 CON-02〜CON-06。テスト用の BIOS（bios_test.c）で、入力とBreak を起こす。
  */
+#include <lrexos/bios.h>
 #include <lrexos/errno.h>
 
 #include "../../kernel/kernel.h"
@@ -22,20 +23,30 @@ static void start(void)
     memset(buffer, '#', sizeof buffer);
 }
 
+#define UNEXPECTED (-998) /* tty が、再起動か停止を呼んだ（tty は、どちらも呼ばないはず） */
+
 static int read_line(void)
 {
-    if (setjmp(bios_test_return) != 0) {
+    switch (setjmp(bios_test_return)) {
+    case 0:
+        return tty_read_line(line);
+    case BIOS_TEST_WAITING:
         return WAITING;
+    default:
+        return UNEXPECTED;
     }
-    return tty_read_line(line);
 }
 
 static int read_bytes(uint16_t len)
 {
-    if (setjmp(bios_test_return) != 0) {
+    switch (setjmp(bios_test_return)) {
+    case 0:
+        return tty_read(buffer, len);
+    case BIOS_TEST_WAITING:
         return WAITING;
+    default:
+        return UNEXPECTED;
     }
-    return tty_read(buffer, len);
 }
 
 #define CHECK_OUTPUT(expected) CHECK_BYTES(bios_test_output(), bios_test_output_length(), expected)
@@ -411,6 +422,58 @@ TEST(init_clears_the_state)
     CHECK(buffer[0] == '\n');
 }
 
+/* ---- テスト用の BIOS そのもの（docs/bios.md の 8 章）---- */
+
+/* 戻らない BIOS の関数を呼び、テストへ戻った理由（setjmp の値）を返す。戻ってきてしまったら 0。 */
+static int reason_of(void (*call)(void))
+{
+    switch (setjmp(bios_test_return)) {
+    case 0:
+        call();
+        return 0;
+    case BIOS_TEST_WAITING:
+        return BIOS_TEST_WAITING;
+    case BIOS_TEST_REBOOT:
+        return BIOS_TEST_REBOOT;
+    case BIOS_TEST_HALT:
+        return BIOS_TEST_HALT;
+    default:
+        return -1;
+    }
+}
+
+/* 戻った理由（入力を待ち続けた・再起動・停止）を、setjmp の値で区別できる。 */
+TEST(test_bios_tells_waiting_from_reboot_and_halt)
+{
+    start();
+    CHECK_INT(read_line(), WAITING); /* 入力が無い: tty は待ち続ける */
+    CHECK_INT(reason_of(bios_reboot), BIOS_TEST_REBOOT);
+    CHECK_INT(reason_of(bios_halt), BIOS_TEST_HALT);
+    CHECK(WAITING != UNEXPECTED);
+}
+
+/* LED は、書いた値と回数を記録する。DIP は、テストが決めた値を返す。 */
+TEST(test_bios_records_led_and_returns_dip)
+{
+    start();
+    CHECK_INT(bios_test_led_writes(), 0);
+    CHECK_INT(bios_test_led(), 0);
+    CHECK_INT(bios_dip_read(), 0);
+
+    bios_led_write(0x5A);
+    bios_led_write(0xFF);
+    CHECK_INT(bios_test_led(), 0xFF);
+    CHECK_INT(bios_test_led_writes(), 2);
+
+    bios_test_set_dip(0xA5);
+    CHECK_INT(bios_dip_read(), 0xA5);
+
+    bios_test_reset();
+    CHECK_INT(bios_test_led(), 0);
+    CHECK_INT(bios_test_led_writes(), 0);
+    CHECK_INT(bios_dip_read(), 0);
+}
+
 int main(void)
 {
     RUN(write_adds_cr_before_lf);
@@ -445,5 +508,7 @@ int main(void)
     RUN(break_during_read_discards_everything);
     RUN(interrupt_clears_the_line_buffer_and_the_cr_mark);
     RUN(init_clears_the_state);
+    RUN(test_bios_tells_waiting_from_reboot_and_halt);
+    RUN(test_bios_records_led_and_returns_dip);
     return test_finish("test_tty");
 }

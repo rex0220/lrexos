@@ -3,14 +3,15 @@
 // OS の配置と大きさの検査（docs/architecture.md の 2.3。要件 MEM-01、MEM-02、BLD-05、MSR-01）。
 //
 // リンカーのマップ（.map）から各領域の始まりと大きさを読み、記号の一覧（.noi）と突き合わせ、
-// OS のイメージ（Intel HEX）の記録の番地と合わせて検査する。結果を、報告の文にまとめる。
+// OS のイメージ（Intel HEX）の記録の番地と重なりと合わせて検査する。結果を、報告の文にまとめる。
 //
 //   node tools/check-size.ts <lrexos.map> <lrexos.noi> <lrexos.ihx> <size.txt> [版]
 //
 // 終了コード: 0 = 合格（警告があってもよい）、1 = 検査に失敗、2 = 使い方かファイルの誤り。
+// 報告は画面に出す。<size.txt> には、合格のときだけ書く（失敗のときは、前のファイルも消す）。
 // Node 24 が、型を取り除いてそのまま動かす（docs/architecture.md の AD-11）。外部の部品は使わない。
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /** メモリの配置（docs/architecture.md の 2.1。終わりは、最後のバイトの次の番地）。 */
@@ -45,6 +46,8 @@ export interface Area {
 export interface HexRecord {
   readonly address: number;
   readonly length: number;
+  /** ファイルの中の行（1 から。誤りの文に書く）。 */
+  readonly line: number;
 }
 
 export interface SizeInput {
@@ -105,14 +108,33 @@ function parseAreaLines(map: string): Area[] {
   return areas;
 }
 
+/**
+ * 行の前後の、空白とタブだけを除く（NBSP などは除かない。String.prototype.trim と違う）。
+ * 両端から数えるので、行の途中に長い空白があっても、行の長さに比例した手間で済む。
+ */
+function trimBlanks(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === ' ' || text[start] === '\t')) {
+    start++;
+  }
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) {
+    end--;
+  }
+  return text.slice(start, end);
+}
+
 /** Intel HEX のデータの記録（番地と長さ）を読む。16 ビットの番地の記録だけを受ける。 */
 export function parseHexRecords(ihx: string, errors: string[]): HexRecord[] {
   const records: HexRecord[] = [];
   let ended = false;
   let lineNumber = 0;
-  for (const raw of ihx.split(/\r?\n/)) {
+  // 行の分け方と、行の前後から除く文字は、Z80-Lens のローダー（src/loader/intel-hex.ts）と同じにする:
+  // BOM はファイルの先頭だけで除く。改行は CR LF・CR・LF。行の前後から除くのは、空白とタブだけ。
+  const source = ihx.startsWith('\uFEFF') ? ihx.slice(1) : ihx;
+  for (const raw of source.split(/\r\n|\r|\n/)) {
     lineNumber++;
-    const line = raw.trim();
+    const line = trimBlanks(raw);
     if (line === '') {
       continue;
     }
@@ -140,10 +162,13 @@ export function parseHexRecords(ihx: string, errors: string[]): HexRecord[] {
       continue;
     }
     if (type === 0x01) {
+      if (length !== 0) {
+        errors.push(`ihx: line ${lineNumber}: the end-of-file record has data`);
+      }
       ended = true;
     } else if (type === 0x00) {
       if (length > 0) {
-        records.push({ address, length });
+        records.push({ address, length, line: lineNumber });
       }
     } else {
       errors.push(`ihx: line ${lineNumber}: record type ${type} is not expected in a 64 KiB image`);
@@ -191,7 +216,12 @@ export function checkSize(input: SizeInput): SizeResult {
       if (line.size !== 0) {
         errors.push(`map: area ${line.name} (${line.size} B) has no s__/l__ symbols`);
       }
-    } else if (!HEADER_AREA.test(line.name) && (area.start !== line.start || area.size !== line.size)) {
+    } else if (HEADER_AREA.test(line.name)) {
+      // ABS の領域は、表の番地が実際の置き場所を示さないので、大きさだけを比べる
+      if (area.size !== line.size) {
+        errors.push(`map: area ${line.name}: the table says ${line.size} B, the symbols say ${area.size} B`);
+      }
+    } else if (area.start !== line.start || area.size !== line.size) {
       errors.push(
         `map: area ${line.name}: the table says ${hex(line.start)}+${line.size}, the symbols say ${hex(area.start)}+${area.size}`,
       );
@@ -269,6 +299,21 @@ export function checkSize(input: SizeInput): SizeResult {
     errors.push('image: no data record');
   }
 
+  // ---- イメージの記録の重なり（0 ページの ABS の領域の重なりも、ここで見つかる）----
+  // 番地の順に並べ、それまでの記録のいちばん先の終わりより手前で始まる記録を、重なりとする。
+  const ordered = [...records].sort((a, b) => a.address - b.address || a.line - b.line);
+  let reach: HexRecord | undefined;
+  for (const record of ordered) {
+    if (reach !== undefined && record.address < reach.address + reach.length) {
+      errors.push(
+        `image: overlap: records ${hex(reach.address)}-${hex(reach.address + reach.length)} (line ${reach.line}) and ${hex(record.address)}-${hex(record.address + record.length)} (line ${record.line})`,
+      );
+    }
+    if (reach === undefined || record.address + record.length > reach.address + reach.length) {
+      reach = record;
+    }
+  }
+
   // ---- OS の大きさ（要件 MEM-02）----
   const stack = LAYOUT.stackEnd - LAYOUT.stackStart;
   const total = code + data + stack;
@@ -322,8 +367,19 @@ function main(argv: readonly string[]): number {
       ihx: readFileSync(ihxPath, 'utf8'),
       ...(version === undefined ? {} : { version }),
     });
-    writeFileSync(outPath, result.report);
+    // 報告のファイルは、合格のときだけ残す（失敗した検査の報告が、次の make に「できている」と見えないように）
+    if (result.errors.length > 0) {
+      rmSync(outPath, { force: true });
+    } else {
+      writeFileSync(outPath, result.report);
+    }
   } catch (error) {
+    // 検査が動かなかったときも、前の報告を残さない
+    try {
+      rmSync(outPath, { force: true });
+    } catch {
+      // 消せなくても、終了コード 2 で知らせる
+    }
     process.stderr.write(`check-size: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }

@@ -28,6 +28,15 @@ describe('起動（要件 BOOT-01〜BOOT-03）', () => {
     expect(lf(machine.boot.text)).toBe(banner('none (HostFS protocol 2 not supported)'));
   });
 
+  it('版 0 と答えるデバイスは、HostFS が無いのと同じ表示になる（docs/hostfs-protocol.md の HP-15）', () => {
+    const device = new VersionOnlyHostFs(0);
+    const machine = new LrexMachine({ devices: [[HOSTFS_PORTS, device]] });
+    expect(lf(machine.boot.text)).toBe(banner('none (HostFS not found)'));
+    expect(device.commands).toEqual([0x01, 0x02]);
+    // ファイルの操作は EIO（Phase 1 では、外部コマンドの起動で見える）
+    expect(machine.line('nosuch')).toBe(`nosuch\nnosuch: I/O error\n${PROMPT}`);
+  });
+
   it('起動のときに Break を消し、先に打たれた文字は残す（docs/bios.md の 3 章）', () => {
     const machine = new LrexMachine({
       beforeBoot: (board) => {
@@ -140,6 +149,32 @@ describe('Ctrl-C（要件 CON-05。docs/architecture.md の 3.6）', () => {
     machine.type('echo a\r');
     machine.sendBreak();
     expect(machine.type('\n')).toBe(`\n${PROMPT}`);
+  });
+});
+
+describe('テストの土台（docs/architecture.md の 6.1）', () => {
+  it('Z80-Lens が実装していない命令に着いたら、番地とバイトを付けて、すぐに失敗する', () => {
+    const machine = new LrexMachine();
+    machine.board.memory.load(0x0100, [0xED, 0x00, 0x12, 0x34]); // ED 00 は、Z80-Lens に無い命令
+    machine.board.cpu.setState({ PC: 0x0100 });
+    expect(() => machine.run()).toThrow('unimplemented opcode at 0x0100: ED 00 12 34');
+    expect(machine.board.cpu.pc).toBe(0x0100); // Z80-Lens は、状態を変えずに戻る
+  });
+
+  it('1 命令ずつ進める測り方（trackStack）でも、同じに失敗する', () => {
+    const machine = new LrexMachine({ trackStack: true });
+    machine.board.memory.load(0x0100, [0xED, 0x00, 0x00, 0x00]);
+    machine.board.cpu.setState({ PC: 0x0100 });
+    expect(() => machine.run()).toThrow('unimplemented opcode at 0x0100: ED 00 00 00');
+  });
+
+  it('1 命令ずつ進めても、出力と入力待ちの見つけ方は変わらない', () => {
+    const fast = new LrexMachine();
+    const slow = new LrexMachine({ trackStack: true });
+    expect(slow.boot.text).toBe(fast.boot.text);
+    expect(slow.boot.tStates).toBe(fast.boot.tStates);
+    expect(slow.line('echo a  "b c"')).toBe(fast.line('echo a  "b c"'));
+    expect(slow.sendBreak()).toBe(fast.sendBreak());
   });
 });
 

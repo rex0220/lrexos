@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 1（v0.1.0）の途中**。Phase 0（要件・技術検証・詳細仕様）は 2026-12-19 に終えた。いまは、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`echo`・`reboot`）がある。ファイルとリダイレクトと外部コマンドは、まだ無い。段階が進んだら、この行を直す。
+- **今の段階: Phase 1（v0.1.0）の実装を終えた**（2026-12-19。Codex のコードレビューの指摘を反映した。オーナーの確認の途中）。起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`echo`・`reboot`）がある。ファイルとリダイレクトと外部コマンドは、まだ無い（Phase 2〜4）。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -95,5 +95,5 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | `npm run typecheck` | テストと道具の型検査 |
 | `make clean` | `obj/`・`build/` と、作ったヘッダを消す |
 
-- 中身は `docs/architecture.md` の 5〜6 章。
-- Phase 0 の試作（使い捨て。Phase 1 の終わりに消す）: `prototypes/phase0/README.md` の「動かし方」。
+- 中身は `docs/architecture.md` の 5〜6 章。CI（`.github/workflows/ci.yml`）も、同じコマンドを同じ順で動かす。
+- Phase 0 の試作（`prototypes/phase0/`）は消した。要るときは、git の履歴から読む（`git show 3b587df:prototypes/phase0/README.md`）。

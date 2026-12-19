@@ -1,6 +1,6 @@
 # BIOS / BSP 仕様
 
-版 0.6（Phase 1 Step 2、テスト用の BIOS の接続と戻り方）　2026-12-19
+版 0.8（Phase 1 Step 4、コードレビューの指摘を反映）　2026-12-19
 
 ## 0. この文書について
 
@@ -192,6 +192,7 @@ int16_t bios_fs_rmdir(const char *path);
 2. STATUS を読む。`0x00` でなければ、HostFS が無い（未接続のポートは `0xFF`）。`*version = 0` として `-EIO` を返す。
 3. GET_VERSION を送る。STATUS が `0x00` でなければ、`*version = 0` として `-EIO` を返す。
 4. ARGUMENT の下位 16 ビットを `*version` に入れる。1 なら接続した状態にして 0 を返す。1 でなければ `-EIO` を返す（`*version` は読んだ値のまま）。
+   - 読んだ値が 0 のときは、`-EIO` と `*version = 0` になり、「HostFS が無い」と同じ答えになる。版 0 は、プロトコルが予約していて、HostFS は返さない（hostfs-protocol.md HP-15）。STATUS が `0x00` でも、HostFS ではないデバイスとして扱う。
 
 - **BD-05** RESET を先に送る。`reboot` の直前に転送が途中で終わっていると、入力のバッファに残りがあり、GET_VERSION が PROTOCOL で失敗するためである（RESET は残りがあっても必ず成功する。hostfs-protocol.md HP-12）。RESET（`0x01`）と GET_VERSION（`0x02`）の番号と動きは、版を確かめる前に使うので、将来の版でも変えない（hostfs-protocol.md 4.3）。
 - カーネルは、戻り値と `*version` から起動の表示を決める（0 と 1 なら `HostFS (protocol 1)`、`-EIO` と 0 なら `none (HostFS not found)`、`-EIO` と 0 以外なら `none (HostFS protocol <n> not supported)`。architecture.md 3.7）。
@@ -298,7 +299,7 @@ int16_t bios_fs_rmdir(const char *path);
 |---|---|---|
 | コンソール | Z80 | 起動の表示とプロンプト、入力のエコー、`rx_ready` での入力待ちの検出、Ctrl-C の 4 つの場合（先に打った文字がある・後に打つ・FIFO が満杯・続けて 2 回。architecture.md 3.6） |
 | LED・DIP | Z80 | `/dev/led` に書いた値が LED に出る、DIP の値が `/dev/dip` から読める |
-| 接続 | Z80 | HostFS がある（版 1）・無い（`cpm` モードのボード）・版が合わない（試験用のデバイス）の 3 つで、起動の表示とファイルの操作の結果（`EIO`）が合う。転送の途中で `reboot` しても接続できる（BD-05） |
+| 接続 | Z80 | HostFS がある（版 1）・無い（`cpm` モードのボード）・版が合わない（試験用のデバイス）の 3 つで、起動の表示とファイルの操作の結果（`EIO`）が合う。版 0 と答えるデバイスは、「無い」と同じ表示になる。転送の途中で `reboot` しても接続できる（BD-05） |
 | 転送 | Z80 | 長さ 0・1・255・256・257・512・32,767・32,768 の read と write。短い READ、ファイルの終わり、`INIR` / `OTIR` の B = 0（hostfs-protocol.md 11 章） |
 | 分けた転送 | Z80 | 空きが 255・256・257 バイトのときの 512 バイトの書き込みで、書けた合計が返る（BD-07） |
 | エラーの変換 | Z80 | 6.4 の表の各行。試験用のデバイスで、範囲の外の値（HANDLE が 16、READ の長さが求めた長さより長い、WRITE の長さが 0・送った長さより長い、STAT の長さが 5 でない、READDIR の長さが 69、種類が 3、ERROR が `0x80`）を返させ、`-EIO` になり、OS のメモリが壊れないこと |
@@ -307,7 +308,7 @@ int16_t bios_fs_rmdir(const char *path);
 | 共通の部分 | ホスト | テスト用の BIOS で、短い読み書き・エラー・Break を起こし、カーネルの扱いを確かめる（8 章） |
 | 定数 | ホスト | `BIOS_NAME_MAX`・`BIOS_PATH_MAX`・`BIOS_IO_MAX`・`BIOS_O_*`・`BIOS_TYPE_*` が、要件とプロトコルの値と合う |
 
-- Z80 の BIOS の単体のテストは、試作（`prototypes/phase0/tests/xfer.test.ts`）と同じく、`bios_*` を呼ぶ小さな試験用のプログラムを Z80-Lens の core で動かして行う。
+- Z80 の BIOS の単体のテストは、試作（`prototypes/phase0/tests/xfer.test.ts`。Phase 1 で消した。git の履歴にある。`architecture.md` 0 章）と同じく、`bios_*` を呼ぶ小さな試験用のプログラムを Z80-Lens の core で動かして行う。
 
 ## 10. 判断の一覧
 
@@ -332,3 +333,5 @@ int16_t bios_fs_rmdir(const char *path);
 | 0.4 | 2026-12-19 | Codex 再レビュー（2 回目。architecture.md 付録 B.8）の指摘を反映した。READDIR の返った長さが 0 のときは、種類を確かめないことを書いた（6.4）。API は変えていない |
 | 0.5 | 2026-12-19 | Phase 1 で実装する範囲を直した。`bios_fs_connect` は 6.2 の全体を実装し、「ある」と「版が合わない」の道を試験用のデバイスで確かめる（7 章）。テスト用の BIOS のコンソールの入力の届け方と、入力を使い切ったときの戻り方を書いた（8 章）。API は変えていない |
 | 0.6 | 2026-12-19 | テスト用の BIOS に、接続の結果を決める部分と、テストへ戻った理由の区別を足した（8 章）。API は変えていない |
+| 0.7 | 2026-12-19 | 試作のフォルダーを消したことに合わせて、試作のパスに注を足した（9 章）。API は変えていない |
+| 0.8 | 2026-12-19 | Phase 1 のコードレビュー（architecture.md 付録 B.10）の指摘を反映した。接続で版 0 を読んだときの答えを書いた（6.2）。テストの観点に、版 0 のデバイスを足した（9 章）。API は変えていない |

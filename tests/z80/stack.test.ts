@@ -1,7 +1,10 @@
 // OS のスタックの使用量を測る（docs/architecture.md の AD-03。要件 MEM-03、MSR-01）。
 //
-// スタックの領域（0xFC00〜0xFFFF）の使っていない部分を 0xAA で埋めておき、動かした後に、書き換わった
-// いちばん下の番地から使用量を出す。場面ごとに埋め直すので、場面ごとの深さが分かる。
+// 2 つの測り方の、大きいほうを使用量とする。
+//   - SP: 1 命令ずつ進めて、命令の後の SP の最小値から出す（書かずに取っただけの場所も数える）
+//   - 埋めた値: スタックの領域（0xFC00〜0xFFFF）の使っていない部分を 0xAA で埋めておき、動かした後に、
+//     埋めた値と違っている、いちばん下の番地から出す（SP を通さない書き込みも、値が違っていれば見つかる）
+// 場面ごとに埋め直して SP の記録を消すので、場面ごとの深さが分かる。
 // 768 B（1 KiB の 75%）を超えたら失敗にする。測った値は build/stack.txt に書く（CI の記録に残す）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -11,18 +14,25 @@ const STACK_SIZE = KSTACK_END - KSTACK_START;
 /** テストが失敗にする使用量（AD-03）。 */
 const STACK_ALARM = 768;
 
-const measured: [string, number][] = [];
+/** 場面の名前、SP から出した値、埋めた値から出した値。 */
+const measured: [string, number, number][] = [];
 
-function record(name: string, used: number): number {
-  measured.push([name, used]);
-  return used;
+/** machine の今の測定値を記録して、使用量（2 つの大きいほう）を返す。 */
+function record(name: string, machine: LrexMachine): number {
+  measured.push([name, machine.stackUsedBySp(), machine.stackUsedByFill()]);
+  return machine.stackUsed();
 }
 
 /** 入力待ちの machine で、action の間にいちばん深くなったスタックの使用量を測る。 */
 function measure(name: string, machine: LrexMachine, action: () => void): number {
   machine.refillStack();
   action();
-  return record(name, machine.stackUsed());
+  return record(name, machine);
+}
+
+/** スタックを測る machine（1 命令ずつ進めて、SP を記録する）。 */
+function tracked(devices: ConstructorParameters<typeof LrexMachine>[0] = {}): LrexMachine {
+  return new LrexMachine({ ...devices, trackStack: true });
 }
 
 /** Phase 1 のシェルの場面（名前と、すること）。 */
@@ -46,38 +56,46 @@ const SCENES: readonly (readonly [string, (machine: LrexMachine) => void])[] = [
 
 describe('OS のスタックの使用量（要件 MEM-03）', () => {
   afterAll(() => {
-    const maximum = Math.max(...measured.map(([, used]) => used));
-    const lines = [`LrexOS ${VERSION} stack report`, '', 'scene                                       used'];
-    for (const [name, used] of measured) {
-      lines.push(`${name.padEnd(42)}${String(used).padStart(6)} B`);
+    const maximum = Math.max(...measured.map(([, bySp, byFill]) => Math.max(bySp, byFill)));
+    const lines = [`LrexOS ${VERSION} stack report`, '', 'scene                                      by SP   by fill'];
+    for (const [name, bySp, byFill] of measured) {
+      lines.push(`${name.padEnd(42)}${String(bySp).padStart(4)} B${String(byFill).padStart(8)} B`);
     }
     lines.push('');
+    lines.push('by SP: lowest SP after each instruction. by fill: lowest overwritten byte of the 0xAA fill.');
     lines.push(`maximum ${maximum} B of ${STACK_SIZE} B (the tests fail above ${STACK_ALARM} B)`);
     mkdirSync(new URL('../../build/', import.meta.url), { recursive: true });
     writeFileSync(new URL('../../build/stack.txt', import.meta.url), `${lines.join('\n')}\n`);
   });
 
   it('起動して、プロンプトを出すまで（HostFS が無い・ある・版が合わない）', () => {
-    const none = record('boot (no HostFS)', new LrexMachine().stackUsed());
+    const first = tracked();
+    const none = record('boot (no HostFS)', first);
     expect(none).toBeGreaterThan(0);
     expect(none).toBeLessThanOrEqual(STACK_ALARM);
+    expect(first.spOutside).toBe(0);
     for (const version of [1, 65535]) {
-      const machine = new LrexMachine({ devices: [[HOSTFS_PORTS, new VersionOnlyHostFs(version)]] });
-      expect(record(`boot (HostFS protocol ${version})`, machine.stackUsed())).toBeLessThanOrEqual(STACK_ALARM);
+      const machine = tracked({ devices: [[HOSTFS_PORTS, new VersionOnlyHostFs(version)]] });
+      expect(record(`boot (HostFS protocol ${version})`, machine)).toBeLessThanOrEqual(STACK_ALARM);
+      expect(machine.spOutside).toBe(0);
     }
   });
 
   it('シェルの場面ごと（コマンド・行の誤り・行の編集・Ctrl-C・reboot）', () => {
-    const machine = new LrexMachine();
+    const machine = tracked();
     for (const [name, action] of SCENES) {
       const used = measure(name, machine, () => action(machine));
       expect(used, name).toBeGreaterThan(0);
       expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      // Phase 1 にはアプリが無い: SP が OS の変数とスタックの領域の外へ出ることは無い
+      expect(machine.spOutside, name).toBe(0);
+      // SP を通さずに、SP より下のスタックの領域へ書くコードは無い
+      expect(machine.stackUsedByFill(), name).toBeLessThanOrEqual(machine.stackUsedBySp());
     }
   });
 
   it('同じ場面をくり返しても、reboot をはさんでも、使用量は増えない', () => {
-    const machine = new LrexMachine();
+    const machine = tracked();
     const round = () => Math.max(...SCENES.map(([, action]) => {
       machine.refillStack();
       action(machine);
@@ -89,14 +107,17 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
   });
 
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {
-    const machine = new LrexMachine();
+    const machine = tracked();
     machine.refillStack(true);
     machine.board.memory.load(0x0100, [0xFF]); // RST 38h
     machine.board.cpu.setState({ PC: 0x0100, SP: 0x9F00 });
     expect(machine.run().halted).toBe(true);
-    const used = record('unexpected RST', machine.stackUsed());
+    const used = record('unexpected RST', machine);
     expect(used).toBeGreaterThan(0);
     expect(used).toBeLessThanOrEqual(STACK_ALARM);
+    // 入口で SP を置き直すまでの数命令だけ、SP が OS の領域の外（アプリの領域）にある（OS のスタックには数えない）
+    expect(machine.spOutside).toBeGreaterThan(0);
+    expect(machine.spOutside).toBeLessThanOrEqual(8);
     // アプリの領域のスタックには、RST の戻り先（0x0101）の 2 バイトだけが積まれる
     expect(machine.board.memory.peek(0x9EFE)).toBe(0x01);
     expect(machine.board.memory.peek(0x9EFF)).toBe(0x01);
@@ -104,12 +125,87 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
 
   it('起動からすべての場面を通しても、スタックの領域を使い切らない', () => {
     // 埋め直さずに通す: いちばん深いところが、0xFC00（変数の領域との境）に届かない
-    const machine = new LrexMachine();
+    const machine = tracked();
     for (const [, action] of SCENES) {
       action(machine);
     }
-    const used = record('whole session (boot and all scenes)', machine.stackUsed());
+    const used = record('whole session (boot and all scenes)', machine);
     expect(used).toBeLessThanOrEqual(STACK_ALARM);
+    expect(machine.spOutside).toBe(0);
     expect(machine.board.memory.peek(KSTACK_START)).toBe(0xAA);
+  });
+});
+
+describe('スタックの測り方そのもの（docs/architecture.md の AD-03）', () => {
+  /** 入力待ちの machine に、0x0100 からのコードを置いて、SP が 0x0000 の状態から動かす。 */
+  function runCode(code: readonly number[]): LrexMachine {
+    const machine = tracked();
+    machine.refillStack(true);
+    machine.board.memory.load(0x0100, [...code]);
+    machine.board.cpu.setState({ PC: 0x0100, SP: 0x0000 });
+    expect(machine.run().halted).toBe(true);
+    return machine;
+  }
+
+  it('SP を動かして場所を取っただけで、何も書かなくても、使用量に数える', () => {
+    // ld hl,#0xFCFF / add hl,sp / ld sp,hl / halt — 769 B を取るが、1 バイトも書かない
+    const machine = runCode([0x21, 0xFF, 0xFC, 0x39, 0xF9, 0x76]);
+    expect(machine.stackUsedByFill()).toBe(0);
+    expect(machine.stackUsedBySp()).toBe(769);
+    expect(machine.stackUsed()).toBe(769);
+    expect(machine.stackUsed()).toBeGreaterThan(STACK_ALARM);
+  });
+
+  it('SP を通さずにスタックの領域へ書いても、使用量に数える', () => {
+    // ld a,#0x55 / ld (0xFD00),a / halt
+    const machine = runCode([0x3E, 0x55, 0x32, 0x00, 0xFD, 0x76]);
+    expect(machine.stackUsedBySp()).toBe(0);
+    expect(machine.stackUsedByFill()).toBe(768);
+    expect(machine.stackUsed()).toBe(768);
+  });
+
+  it('SP が変数の領域まで下がったら、1 KiB を超える使用量になる（あふれ）', () => {
+    // ld sp,#0xFBFE / halt
+    const machine = runCode([0x31, 0xFE, 0xFB, 0x76]);
+    expect(machine.stackUsedBySp()).toBe(1026);
+    expect(machine.stackUsed()).toBeGreaterThan(STACK_SIZE);
+    expect(machine.spOutside).toBe(0);
+  });
+
+  it('SP が OS の変数とスタックの領域の外にある間は、OS のスタックに数えず、命令の数だけを数える', () => {
+    // ld sp,#0x9F00 / push hl / pop hl / halt（アプリの領域）
+    const application = runCode([0x31, 0x00, 0x9F, 0xE5, 0xE1, 0x76]);
+    expect(application.stackUsedBySp()).toBe(0);
+    expect(application.spOutside).toBe(4);
+    // ld sp,#0xEFFF / halt（OS のコードの領域。これも、OS のスタックではない）
+    const code = runCode([0x31, 0xFF, 0xEF, 0x76]);
+    expect(code.stackUsedBySp()).toBe(0);
+    expect(code.spOutside).toBe(2);
+    // ld sp,#0xF000 / halt（変数の領域の始まり。ここからは、あふれとして数える）
+    expect(runCode([0x31, 0x00, 0xF0, 0x76]).stackUsedBySp()).toBe(4096);
+  });
+
+  it('埋めた値と同じ値を書いた場所は、埋めた値の測り方では見つからない（測り方の限界）', () => {
+    // ld a,#0x55 / ld (0xFCFF),a / ld a,#0xAA / ld (0xFCFF),a / halt
+    const machine = runCode([0x3E, 0x55, 0x32, 0xFF, 0xFC, 0x3E, 0xAA, 0x32, 0xFF, 0xFC, 0x76]);
+    expect(machine.stackUsedByFill()).toBe(0);
+    // 埋めた値と同じ 0xAAAA を push したときは、SP の測り方が補う
+    const pushed = runCode([0x21, 0xAA, 0xAA, 0xE5, 0x76]); // ld hl,#0xAAAA / push hl / halt
+    expect(pushed.stackUsedByFill()).toBe(0);
+    expect(pushed.stackUsedBySp()).toBe(2);
+    expect(pushed.stackUsed()).toBe(2);
+  });
+
+  it('push で積んだ分は、2 つの測り方が同じ値になる', () => {
+    // ld hl,#0x1234 / push hl / push hl / push hl / halt
+    const machine = runCode([0x21, 0x34, 0x12, 0xE5, 0xE5, 0xE5, 0x76]);
+    expect(machine.stackUsedBySp()).toBe(6);
+    expect(machine.stackUsedByFill()).toBe(6);
+  });
+
+  it('SP の記録は、trackStack を指定したときだけ使える', () => {
+    const machine = new LrexMachine();
+    expect(() => machine.stackUsedBySp()).toThrow('trackStack');
+    expect(machine.stackUsed()).toBe(machine.stackUsedByFill());
   });
 });

@@ -6,6 +6,9 @@
 // 入力待ちの見つけ方: 入力を読む BIOS の関数（bios_console_rx_ready）の入口にブレークポイントを置き、
 // そこで止まったときに、受信 FIFO が空で Break も来ていなければ「OS が入力を待っている」と判断する
 // （docs/bios.md の BD-03）。
+//
+// スタックの使用量（docs/architecture.md の AD-03）は、2 つの測り方を持つ: 1 命令ずつ進めて記録した SP の
+// 最小値（trackStack を指定したとき）と、埋めた値（0xAA）が書き換わった、いちばん下の番地。
 
 import { readFileSync } from 'node:fs';
 import { Board, runBatch } from '@z80-lens/core';
@@ -38,6 +41,8 @@ export function readNoi(name: string): ReadonlyMap<string, number> {
 /** OS のスタックの領域（docs/architecture.md の 2.1）。 */
 export const KSTACK_START = 0xFC00;
 export const KSTACK_END = 0x10000;
+/** OS の変数の領域の始まり。SP がここからスタックの領域の手前までにあれば、スタックのあふれ。 */
+const KDATA_START = 0xF000;
 /** スタックの使用量を測るために、起動の前に埋めておく値。 */
 const STACK_FILL = 0xAA;
 /** 1 回に進める T ステート（4 MHz の 1 フレームほど）。 */
@@ -48,6 +53,8 @@ export interface MachineOptions {
   readonly devices?: readonly (readonly [readonly number[], IODevice])[];
   /** OS を動かし始める前に、ボードに行うこと（先に文字を打っておく、など）。 */
   readonly beforeBoot?: (board: Board) => void;
+  /** 1 命令ずつ進めて、SP を記録する（スタックの測定に使う。遅い）。 */
+  readonly trackStack?: boolean;
 }
 
 export interface RunResult {
@@ -67,9 +74,19 @@ export class LrexMachine {
   /** 起動から、最初の入力待ちまで。 */
   readonly boot: RunResult;
 
+  /**
+   * SP が OS の変数とスタックの領域の外（0x0001〜0xEFFF。0 ページ、アプリの領域、OS のコードの領域）に
+   * あった命令の数（trackStack のとき）。
+   */
+  spOutside = 0;
+
   private readonly waitAddress: number;
+  private readonly trackStack: boolean;
+  /** 命令の後の SP から出した、スタックの深さの最大（trackStack のとき）。 */
+  private deepestBySp = 0;
 
   constructor(options: MachineOptions = {}) {
+    this.trackStack = options.trackStack === true;
     this.waitAddress = this.symbol('_bios_console_rx_ready');
     this.board.history.setRecording(false);
     for (const [ports, device] of options.devices ?? []) {
@@ -89,17 +106,33 @@ export class LrexMachine {
     return value;
   }
 
-  /** OS が入力を待つか、CPU が止まるまで動かす。 */
+  /**
+   * OS が入力を待つか、CPU が止まるまで動かす。
+   * Z80-Lens が実装していない命令に着いたら、例外を投げる（Z80-Lens は状態を変えずに戻るので、進まない）。
+   */
   run(limit = 200_000_000): RunResult {
     const breakpoints = new Set([this.waitAddress]);
+    // スタックを測るときは、1 命令ずつ進めて、命令の後の SP を見る
+    const step = this.trackStack ? { maxSteps: 1 } : { maxTStates: SLICE };
     let text = '';
     let tStates = 0;
     let first = true;
     while (tStates < limit) {
-      const summary = runBatch(this.board, { maxTStates: SLICE, breakpoints, ignoreBreakpointAtStart: first });
+      const summary = runBatch(this.board, { ...step, breakpoints, ignoreBreakpointAtStart: first });
       first = false;
       tStates += summary.tStates;
+      if (this.trackStack && summary.steps > 0) {
+        this.noteSp(this.board.cpu.getState().SP);
+      }
       text += String.fromCharCode(...this.board.uart.takeOutput());
+      if (summary.stopReason === 'unimplemented') {
+        const pc = this.board.cpu.pc;
+        const bytes = [0, 1, 2, 3].map((offset) => this.board.memory.peek((pc + offset) & 0xFFFF));
+        const hex = (value: number, width: number) => value.toString(16).toUpperCase().padStart(width, '0');
+        throw new Error(
+          `unimplemented opcode at 0x${hex(pc, 4)}: ${bytes.map((byte) => hex(byte, 2)).join(' ')}; output so far: ${JSON.stringify(text)}`,
+        );
+      }
       if (summary.stopReason === 'halted' || summary.stopReason === 'waiting') {
         this.output += text;
         return { text, tStates, halted: true };
@@ -134,8 +167,8 @@ export class LrexMachine {
   }
 
   /**
-   * スタックの、今使っていない部分（SP より下）を埋め直す。この後の stackUsed は、ここから後の動きで
-   * いちばん深くなったところを返す。whole なら、領域の全体を埋める（OS がスタックを初めから使い直す場面の前に使う）。
+   * スタックの、今使っていない部分（SP より下）を埋め直し、SP の記録を消す。この後の stackUsed は、ここから後の
+   * 動きでいちばん深くなったところを返す。whole なら、領域の全体を埋める（OS がスタックを初めから使い直す場面の前に使う）。
    * OS が入力を待って止まっているときに呼ぶ（割り込みは無いので、SP より下に生きている値は無い）。
    */
   refillStack(whole = false): void {
@@ -144,19 +177,54 @@ export class LrexMachine {
       throw new Error(`SP is outside the OS stack: 0x${end.toString(16)}`);
     }
     this.board.memory.load(KSTACK_START, new Array<number>(end - KSTACK_START).fill(STACK_FILL));
+    this.deepestBySp = 0;
+    this.spOutside = 0;
   }
 
   /**
-   * OS のスタックの使用量（バイト）。埋めた値が書き換わった、いちばん下の番地から測る。
-   * いちばん深いところに積まれた値が、たまたま埋めた値（0xAA）と同じだと、その分だけ小さく出る。
+   * 命令の後の SP を記録する。0x0000 は空のスタック。OS の変数とスタックの領域（0xF000〜）なら、深さに数える
+   * （変数の領域まで下がっていれば、1 KiB を超える深さになる）。それより下（0 ページ、アプリの領域、OS のコードの
+   * 領域）は、OS のスタックではないので、命令の数だけ数える。
    */
-  stackUsed(): number {
+  private noteSp(sp: number): void {
+    if (sp === 0) {
+      return;
+    }
+    if (sp >= KDATA_START) {
+      this.deepestBySp = Math.max(this.deepestBySp, KSTACK_END - sp);
+    } else {
+      this.spOutside++;
+    }
+  }
+
+  /**
+   * 命令の後の SP の最小値から出した、OS のスタックの使用量（バイト）。trackStack を指定したときだけ測る。
+   * SP を動かして取っただけで、まだ書いていない場所も数える。
+   */
+  stackUsedBySp(): number {
+    if (!this.trackStack) {
+      throw new Error('stackUsedBySp needs the trackStack option');
+    }
+    return this.deepestBySp;
+  }
+
+  /**
+   * 埋めた値が書き換わった、いちばん下の番地から出した、OS のスタックの使用量（バイト）。
+   * SP を通さない書き込みも、測り終えたときに埋めた値と違っていれば見つかる。書かずに取っただけの場所は数えない。
+   * 埋めた値（0xAA）と同じ値を書いた場所と、書いた後で 0xAA に戻した場所は、見つからない。
+   */
+  stackUsedByFill(): number {
     for (let address = KSTACK_START; address < KSTACK_END; address++) {
       if (this.board.memory.peek(address) !== STACK_FILL) {
         return KSTACK_END - address;
       }
     }
     return 0;
+  }
+
+  /** OS のスタックの使用量（バイト）。2 つの測り方の、大きいほう（docs/architecture.md の AD-03）。 */
+  stackUsed(): number {
+    return Math.max(this.stackUsedByFill(), this.trackStack ? this.deepestBySp : 0);
   }
 }
 

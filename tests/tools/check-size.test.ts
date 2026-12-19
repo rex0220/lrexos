@@ -1,9 +1,11 @@
 // tools/check-size.ts のテスト（docs/architecture.md の 2.3 の表。要件 MEM-01、MEM-02、BLD-05）。
+// イメージの読み方は、Z80-Lens のローダー（@z80-lens/loader）と同じ入力で比べる（要件 REL-03）。
 // 作ったマップ・記号の一覧・Intel HEX で、表の検査の 1 つずつと、境界の値を確かめる。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { parseIntelHex } from '@z80-lens/loader';
+import { afterAll, describe, expect, it } from 'vitest';
 import { SIZE_LIMIT, SIZE_TARGET, checkSize } from '../../tools/check-size.ts';
 
 interface TestArea {
@@ -267,6 +269,46 @@ describe('イメージの記録（0 ページと、コードと定数の区間�
   });
 });
 
+describe('イメージの記録の重なり（0 ページの ABS の領域の重なりは、ここで見つかる）', () => {
+  // GOOD_RECORDS の行: 1 = 0x0000 の 3 B、2 = 0x0066 の 2 B、3〜 = 0xA000 から 32 B ずつ
+  it('0 ページの中で、同じ番地の記録が 2 つあると失敗する', () => {
+    const result = check(goodAreas(), [{ address: 0x0000, length: 3 }, { address: 0x0000, length: 3 }, { address: 0xA000, length: 16 }]);
+    expect(result.errors).toEqual(['image: overlap: records 0x0000-0x0003 (line 1) and 0x0000-0x0003 (line 2)']);
+  });
+
+  it('0 ページの中で、一部だけ重なっても失敗する', () => {
+    const result = check(goodAreas(), [{ address: 0x0008, length: 3 }, { address: 0x000A, length: 3 }, { address: 0xA000, length: 16 }]);
+    expect(result.errors).toEqual(['image: overlap: records 0x0008-0x000B (line 1) and 0x000A-0x000D (line 2)']);
+  });
+
+  it('コードの区間の中の重なりも失敗する（ファイルの中の順が逆でも）', () => {
+    const result = check(goodAreas(), [{ address: 0xA010, length: 16 }, { address: 0xA000, length: 17 }]);
+    expect(result.errors).toEqual(['image: overlap: records 0xA000-0xA011 (line 2) and 0xA010-0xA020 (line 1)']);
+  });
+
+  it('大きい記録の中に入っている記録と、その後ろで重なる記録を、どちらも見つける', () => {
+    const result = check(goodAreas(), [
+      { address: 0xA000, length: 32 },
+      { address: 0xA004, length: 2 },
+      { address: 0xA01F, length: 2 },
+    ]);
+    expect(result.errors).toEqual([
+      'image: overlap: records 0xA000-0xA020 (line 1) and 0xA004-0xA006 (line 2)',
+      'image: overlap: records 0xA000-0xA020 (line 1) and 0xA01F-0xA021 (line 3)',
+    ]);
+  });
+
+  it('隣り合うだけの記録は通る', () => {
+    const result = check(goodAreas(), [{ address: 0x0000, length: 3 }, { address: 0x0003, length: 5 }, { address: 0xA000, length: 16 }, { address: 0xA010, length: 16 }]);
+    expect(result.errors).toEqual([]);
+  });
+
+  it('番地の順に並んでいない記録は、重なっていなければ通る', () => {
+    const result = check(goodAreas(), [{ address: 0xA020, length: 16 }, { address: 0x0066, length: 2 }, { address: 0xA000, length: 32 }, { address: 0x0000, length: 3 }]);
+    expect(result.errors).toEqual([]);
+  });
+});
+
 describe('OS の大きさ（目標 16 KiB、上限 24 KiB）', () => {
   it('ちょうど 16 KiB は、警告にならない', () => {
     const result = check(goodAreas(12288, 3072), [{ address: 0xA000, length: 12288 }]);
@@ -325,6 +367,20 @@ describe('マップと記号の一覧の突き合わせ', () => {
     expect(result.errors).toEqual(['map: area _DATA: the table says 0xF010+300, the symbols say 0xF000+300']);
   });
 
+  it('0 ページの _HEADER* は、番地を比べず、大きさだけを比べる', () => {
+    const areas = goodAreas();
+    // 表の番地だけが違う: 通る（ABS の領域の表の番地は、実際の置き場所を示さない）
+    const moved = makeMap(areas).replace(/^_HEADER0 {28}00000000/m, '_HEADER0                            00000008');
+    expect(moved).not.toBe(makeMap(areas));
+    expect(checkSize({ map: moved, noi: makeNoi(areas), ihx: makeIhx(GOOD_RECORDS) }).errors).toEqual([]);
+    // 表の大きさが違う: 失敗する
+    const resized = makeMap(areas).replace(/^(_HEADER0 {28}00000000 {4})00000003/m, '$100000004');
+    expect(resized).not.toBe(makeMap(areas));
+    expect(checkSize({ map: resized, noi: makeNoi(areas), ihx: makeIhx(GOOD_RECORDS) }).errors).toEqual([
+      'map: area _HEADER0: the table says 4 B, the symbols say 3 B',
+    ]);
+  });
+
   it('始まりか大きさの片方の記号が無いと失敗する', () => {
     const areas = goodAreas();
     const map = makeMap(areas).replace(/^.*l__HOME.*\n/m, '');
@@ -360,8 +416,31 @@ describe('Intel HEX の読み取り', () => {
     ]);
   });
 
-  it('改行が CR LF でも読める', () => {
+  it('終わりの記録にデータがあると失敗する（Z80-Lens のローダーも断る）', () => {
+    const result = run(`:03A00000C300A0FA\n${hexRecord(0, 0x01, [0x00])}\n`);
+    expect(result.errors).toEqual(['ihx: line 2: the end-of-file record has data']);
+  });
+
+  it('改行が CR LF でも、CR だけでも読める', () => {
     expect(run(':03A00000C300A0FA\r\n:00000001FF\r\n').errors).toEqual([]);
+    expect(run(':03A00000C300A0FA\r:00000001FF\r').errors).toEqual([]);
+  });
+
+  it('行の前後の空白とタブ、空の行、ファイルの先頭の BOM は除く', () => {
+    expect(run('\uFEFF \t:03A00000C300A0FA\t \n\n  \n:00000001FF \n').errors).toEqual([]);
+  });
+
+  it('行の途中に長い空白があっても、行の長さに比例した手間で読む', () => {
+    const started = Date.now();
+    const result = run(`:${' '.repeat(400_000)}X\n:03A00000C300A0FA\n:00000001FF\n`);
+    expect(result.errors).toEqual(['ihx: line 1: not an Intel HEX record']);
+    expect(Date.now() - started).toBeLessThan(2000); // 2 乗の手間だと、数十秒かかる
+  });
+
+  it('ほかの空白（NBSP・改ページ）と、先頭でない BOM は除かない（記録でない行になる）', () => {
+    expect(run('\u00A0:03A00000C300A0FA\n:00000001FF\n').errors).toContain('ihx: line 1: not an Intel HEX record');
+    expect(run(':03A00000C300A0FA\f\n:00000001FF\n').errors).toContain('ihx: line 1: not an Intel HEX record');
+    expect(run(':03A00000C300A0FA\n\uFEFF:00000001FF\n').errors).toContain('ihx: line 2: not an Intel HEX record');
   });
 });
 
@@ -371,7 +450,8 @@ describe('実際のビルド（build/lrexos.*）', () => {
   it('今の OS は、検査に通る', () => {
     const result = checkSize({ map: build('lrexos.map'), noi: build('lrexos.noi'), ihx: build('lrexos.ihx') });
     expect(result.errors).toEqual([]);
-    expect(result.warnings).toEqual([]);
+    // 16 KiB を超えるのは警告で、失敗ではない（要件 MEM-02）。警告は、大きさに応じて出る
+    expect(result.warnings).toHaveLength(result.total > SIZE_TARGET ? 1 : 0);
     // 記号の一覧の値と合う
     const noi = build('lrexos.noi');
     const symbol = (name: string) => Number.parseInt(new RegExp(`^DEF ${name} 0x([0-9A-F]+)$`, 'm').exec(noi)?.[1] ?? '', 16);
@@ -379,6 +459,62 @@ describe('実際のビルド（build/lrexos.*）', () => {
     expect(result.data).toBe(symbol('l__DATA') + symbol('l__INITIALIZED') + symbol('l__BSEG') + symbol('l__BSS') + symbol('l__HEAP'));
     expect(symbol('s__CODE')).toBe(0xA000);
     expect(symbol('s__DATA')).toBe(0xF000);
+  });
+
+  it('今の OS のイメージの記録を 1 つ重ねると、検査に落ちる', () => {
+    const lines = build('lrexos.ihx').split('\n');
+    const first = lines[0] ?? '';
+    expect(first.startsWith(':')).toBe(true);
+    const result = checkSize({ map: build('lrexos.map'), noi: build('lrexos.noi'), ihx: [first, ...lines].join('\n') });
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatch(/^image: overlap: records 0x[0-9A-F]{4}-0x[0-9A-F]{4} \(line 1\) and /);
+  });
+
+  // 「make の検査に通ったイメージは、Z80-Lens が読める」ことを、同じ入力を両方に渡して確かめる（2.3）。
+  // 拡張の記録（種類 02〜05）だけは、Z80-Lens が受けても、こちらは断る（64 KiB のイメージには要らない）。
+  it('イメージの読み方が、Z80-Lens のローダーと合う', () => {
+    const ihx = build('lrexos.ihx');
+    const lines = ihx.split('\n');
+    const first = lines[0] ?? '';
+    const cases: readonly (readonly [string, string, 'same' | 'stricter'])[] = [
+      ['そのまま', ihx, 'same'],
+      ['改行が CR', ihx.replace(/\n/g, '\r'), 'same'],
+      ['改行が CR LF', ihx.replace(/\n/g, '\r\n'), 'same'],
+      ['先頭に BOM', `\uFEFF${ihx}`, 'same'],
+      ['2 行目に BOM', [first, `\uFEFF${lines[1] ?? ''}`, ...lines.slice(2)].join('\n'), 'same'],
+      ['行の前後に空白とタブ', lines.map((line) => ` \t${line}\t `).join('\n'), 'same'],
+      ['先頭に NBSP', `\u00A0${ihx}`, 'same'],
+      ['先頭に改ページ', `\f${ihx}`, 'same'],
+      ['行の終わりに垂直タブ', lines.map((line) => `${line}\v`).join('\n'), 'same'],
+      ['空の行をはさむ', lines.join('\n\n'), 'same'],
+      ['小文字の 16 進', ihx.toLowerCase(), 'same'],
+      ['終わりの記録が無い', lines.filter((line) => line !== ':00000001FF').join('\n'), 'same'],
+      ['終わりの記録が 2 つ', `${ihx}:00000001FF\n`, 'same'],
+      ['終わりの記録の後ろにデータ', `${ihx}${first}\n`, 'same'],
+      ['終わりの記録にデータ', ihx.replace(':00000001FF', hexRecord(0, 0x01, [0x00])), 'same'],
+      ['長さ 0 のデータの記録', `${hexRecord(0xA000, 0x00, [])}\n${ihx}`, 'same'],
+      ['先頭の記録を重ねる', `${first}\n${ihx}`, 'same'],
+      ['「:」だけの行', `:\n${ihx}`, 'same'],
+      ['記録の中に空白', ihx.replace(':', ': '), 'same'],
+      ['Unicode の行の区切り', ihx.replace('\n', '\u2028'), 'same'],
+      ['種類 02（番地の上位が 0）', `${hexRecord(0, 0x02, [0, 0])}\n${ihx}`, 'stricter'],
+      ['種類 03', `${hexRecord(0, 0x03, [0, 0, 0, 0])}\n${ihx}`, 'stricter'],
+      ['種類 04（番地の上位が 0）', `${hexRecord(0, 0x04, [0, 0])}\n${ihx}`, 'stricter'],
+      ['種類 05', `${hexRecord(0, 0x05, [0, 0, 0, 0])}\n${ihx}`, 'stricter'],
+    ];
+    for (const [name, text, relation] of cases) {
+      const ours = checkSize({ map: build('lrexos.map'), noi: build('lrexos.noi'), ihx: text }).errors.length === 0;
+      const lens = parseIntelHex(text).ok;
+      if (relation === 'same') {
+        expect(ours, name).toBe(lens);
+      } else {
+        expect([ours, lens], name).toEqual([false, true]);
+      }
+    }
+    // 表が、合格と不合格の両方を含むこと（どちらかに片寄った表では、比べたことにならない）
+    const passed = cases.filter(([, text]) => parseIntelHex(text).ok).length;
+    expect(passed).toBeGreaterThanOrEqual(8);
+    expect(cases.length - passed).toBeGreaterThanOrEqual(8);
   });
 
   it('make が作った build/size.txt は、同じ報告になっている', () => {
@@ -390,12 +526,16 @@ describe('実際のビルド（build/lrexos.*）', () => {
 
 describe('コマンドとして動かす（node tools/check-size.ts）', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const work = fileURLToPath(new URL('../../build/test-check-size/', import.meta.url));
+  // 実行のたびに新しい置き場所を作る（同時に動いた別のテストの実行と、ぶつからない）
+  mkdirSync(`${root}build`, { recursive: true });
+  const work = `${mkdtempSync(`${root}build/test-check-size-`)}/`;
   const tool = (args: readonly string[]) => spawnSync(process.execPath, ['tools/check-size.ts', ...args], { cwd: root, encoding: 'utf8' });
 
-  function files(areas: readonly TestArea[]): string[] {
+  afterAll(() => {
     rmSync(work, { recursive: true, force: true });
-    mkdirSync(work, { recursive: true });
+  });
+
+  function files(areas: readonly TestArea[]): string[] {
     writeFileSync(`${work}os.map`, makeMap(areas));
     writeFileSync(`${work}os.noi`, makeNoi(areas));
     writeFileSync(`${work}os.ihx`, makeIhx(GOOD_RECORDS));
@@ -414,6 +554,7 @@ describe('コマンドとして動かす（node tools/check-size.ts）', () => {
     expect(run.status).toBe(1);
     expect(run.stdout).toContain('error: data: area _DATA (0xF000-0xFC01)');
     expect(run.stdout).toContain('result: FAILED');
+    expect(existsSync(`${work}size.txt`)).toBe(false); // 報告のファイルは、合格のときだけ残る
   });
 
   it('警告だけなら 0 で終わる', () => {
@@ -427,5 +568,9 @@ describe('コマンドとして動かす（node tools/check-size.ts）', () => {
     const run = tool([`${work}none.map`, `${work}none.noi`, `${work}none.ihx`, `${work}none.txt`]);
     expect(run.status).toBe(2);
     expect(existsSync(`${work}none.txt`)).toBe(false);
+    // 検査が動かなかったときは、前に合格した報告も残さない
+    writeFileSync(`${work}old.txt`, 'result: OK\n');
+    expect(tool([`${work}none.map`, `${work}none.noi`, `${work}none.ihx`, `${work}old.txt`]).status).toBe(2);
+    expect(existsSync(`${work}old.txt`)).toBe(false);
   });
 });

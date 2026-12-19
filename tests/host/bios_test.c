@@ -37,6 +37,10 @@ static size_t  chunk_next;
 static int break_flag;
 static int cancel_count;
 
+static uint8_t led_value;
+static int     led_writes;
+static uint8_t dip_value;
+
 static int16_t  storage_status;
 static uint16_t storage_version;
 
@@ -57,6 +61,9 @@ void bios_test_reset(void)
     chunk_next = 0;
     break_flag = 0;
     cancel_count = 0;
+    led_value = 0;
+    led_writes = 0;
+    dip_value = 0;
     storage_status = -5; /* -EIO: HostFS が無い */
     storage_version = 0;
 }
@@ -151,6 +158,21 @@ int bios_test_break_flag(void)
     return break_flag;
 }
 
+uint8_t bios_test_led(void)
+{
+    return led_value;
+}
+
+int bios_test_led_writes(void)
+{
+    return led_writes;
+}
+
+void bios_test_set_dip(uint8_t value)
+{
+    dip_value = value;
+}
+
 /* ---- BIOS の API ---- */
 
 void bios_init(void)
@@ -224,12 +246,13 @@ void bios_console_cancel(void)
 
 void bios_led_write(uint8_t value)
 {
-    (void)value;
+    led_value = value;
+    led_writes++;
 }
 
 uint8_t bios_dip_read(void)
 {
-    return 0;
+    return dip_value;
 }
 
 int16_t bios_fs_connect(uint16_t *version)

@@ -44,6 +44,12 @@ int bios_test_cancel_count(void);
 /* Break のフラグが立っているか。 */
 int bios_test_break_flag(void);
 
+/* bios_led_write で最後に書かれた値（まだ書かれていなければ 0）と、書かれた回数。 */
+uint8_t bios_test_led(void);
+int bios_test_led_writes(void);
+/* bios_dip_read が返す値を決める（既定は 0）。 */
+void bios_test_set_dip(uint8_t value);
+
 /* bios_fs_connect の答えを決める（既定は、HostFS が無い: -EIO と版 0）。 */
 void bios_test_set_storage(int16_t status, uint16_t version);
 

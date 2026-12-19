@@ -377,6 +377,13 @@ TEST(the_leftmost_error_wins)
     CHECK_INT(parse("> out \"x"), PARSE_UNTERMINATED_QUOTE);
     CHECK_INT(parse("> out >"), PARSE_TOO_MANY_REDIRECTIONS);
     CHECK_INT(parse("> out <"), PARSE_MISSING_FILE_NAME);
+    /*
+     * 同じ位置で 2 つの誤りが確かになる場合（AD-18）: リダイレクトの名前を待っているときに別の記号が現れたら、
+     * その記号の重複を調べる前に、名前の無さとする（最後の記号は、向きの重複でもある）。
+     */
+    CHECK_INT(parse("cat > a < > b"), PARSE_MISSING_FILE_NAME);
+    CHECK_INT(parse("cat < a > < b"), PARSE_MISSING_FILE_NAME);
+    CHECK_INT(parse("cat > a < >> b"), PARSE_MISSING_FILE_NAME);
 }
 
 /* ---- 文（AD-18 の表）---- */

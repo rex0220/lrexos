@@ -87,8 +87,9 @@ boot:
 	jr	_bios_halt
 
 ;; void bios_reboot(void) — OS を起動し直す。戻らない。
+;; Reset と同じ入口（0x0000）から入り直す（docs/bios.md の 3 章、docs/architecture.md の 3.1）。
 _bios_reboot::
-	jp	boot
+	jp	0x0000
 
 ;; void bios_halt(void) — CPU を止める。戻らない（戻すには Z80-Lens の Reset）。
 _bios_halt::

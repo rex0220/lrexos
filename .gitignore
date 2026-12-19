@@ -1,8 +1,9 @@
 node_modules/
 build/
 obj/
-# VERSION から make が作るヘッダ
+# VERSION から make が作るヘッダ（と、書いている途中の名前）
 include/lrexos/version.h
+include/lrexos/version.h.tmp.*
 # Z80-Lens への参照（make link が作るリンク、または CI が取得する作業コピー）
 external/
 .DS_Store

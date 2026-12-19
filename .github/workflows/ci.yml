@@ -1,0 +1,112 @@
+# LrexOS の CI（docs/architecture.md の 6.2。要件 BLD-01、BLD-04、BLD-05、TST-03、MSR-01）。
+#
+# 1. SDCC 4.6.0 を、公式の Linux 版の配布物から入れる（SHA-256 を tools/sdcc.sha256 で確かめる）
+# 2. make・make check・make test-host
+# 3. z80-lens.ref の SHA で Z80-Lens を取り出し、npm ci・型検査・Vitest
+#
+# 手元と同じ形にするために、2 つのリポジトリを隣どうしに取り出す（lrexos/ と z80-lens/）。
+# external/z80-lens は、手元と同じく make link が作る。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  SDCC_FILE: sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2
+  SDCC_URL: https://sourceforge.net/projects/sdcc/files/sdcc-linux-amd64/4.6.0/sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2/download
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: lrexos
+    steps:
+      - name: lrexos を取り出す
+        uses: actions/checkout@v4
+        with:
+          path: lrexos
+
+      - name: Z80-Lens の版（z80-lens.ref）を読む
+        id: refs
+        run: echo "z80_lens=$(cat z80-lens.ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Z80-Lens を、固定した SHA で取り出す
+        uses: actions/checkout@v4
+        with:
+          repository: rex0220/z80-lens
+          ref: ${{ steps.refs.outputs.z80_lens }}
+          path: z80-lens
+
+      - name: Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: lrexos/package-lock.json
+
+      - name: SDCC の配布物のキャッシュ
+        id: sdcc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdcc-download
+          key: sdcc-${{ hashFiles('lrexos/tools/sdcc.sha256') }}
+
+      - name: SDCC の配布物を取得する
+        if: steps.sdcc-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/sdcc-download"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$HOME/sdcc-download/$SDCC_FILE" "$SDCC_URL"
+
+      - name: SDCC の SHA-256 を確かめて、入れる
+        run: |
+          (cd "$HOME/sdcc-download" && sha256sum -c "$GITHUB_WORKSPACE/lrexos/tools/sdcc.sha256")
+          tar -xjf "$HOME/sdcc-download/$SDCC_FILE" -C "$HOME"
+          echo "$HOME/sdcc-4.6.0/bin" >> "$GITHUB_PATH"
+
+      - name: 道具の版
+        run: |
+          sdcc --version
+          node --version
+          cc --version
+          make --version
+
+      - name: make（ビルドと、大きさの検査）
+        run: make
+
+      - name: make check
+        run: make check
+
+      - name: make test-host（ホストの C のテスト）
+        run: make test-host
+
+      - name: npm ci
+        run: npm ci
+
+      - name: make link（external/z80-lens）
+        run: make link
+
+      - name: 型検査
+        run: npm run typecheck
+
+      - name: Vitest（Z80 の実行・道具・ビルドのテスト）
+        run: npm test
+
+      - name: 測定の記録と成果物を残す
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lrexos-build
+          path: |
+            lrexos/build/size.txt
+            lrexos/build/stack.txt
+            lrexos/build/lrexos.ihx
+            lrexos/build/lrexos.noi
+            lrexos/build/lrexos.map
+          if-no-files-found: warn

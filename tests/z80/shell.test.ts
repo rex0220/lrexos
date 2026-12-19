@@ -86,6 +86,9 @@ describe('空の行と、行の誤り（要件 SH-02、SH-03。docs/architecture
     expect(run(machine, 'echo a >')).toBe(`lrex: missing file name\n${PROMPT}`);
     expect(run(machine, 'cat <<x')).toBe(`lrex: missing file name\n${PROMPT}`);
     expect(run(machine, 'cat >>> x')).toBe(`lrex: missing file name\n${PROMPT}`);
+    // 同じ位置で 2 つの誤りが確かになる: 名前の無さが先（最後の記号は、向きの重複でもある。AD-18）
+    expect(run(machine, 'cat > a < > b')).toBe(`lrex: missing file name\n${PROMPT}`);
+    expect(run(machine, 'cat < a > < b')).toBe(`lrex: missing file name\n${PROMPT}`);
     expect(run(machine, '> out')).toBe(`lrex: missing command\n${PROMPT}`);
     expect(run(machine, 'reboot "')).toBe(`lrex: unterminated quote\n${PROMPT}`);
     // 誤りの後も、次の行は普通に動く
@@ -137,6 +140,17 @@ describe('reboot（要件 BOOT-04、CMD-01。docs/architecture.md の 3.1・AD-2
   it('引数は無視する', () => {
     const machine = new LrexMachine();
     expect(run(machine, 'reboot now -f')).toBe(NO_STORAGE);
+  });
+
+  it('Reset と同じ入口（0x0000）から入り直す（docs/bios.md の 3 章）', () => {
+    const machine = new LrexMachine();
+    // 0x0000 の「jp boot」を HALT に置き換えておく: reboot が 0x0000 を通れば、そこで止まる
+    machine.board.memory.load(0x0000, [0x76]);
+    machine.board.uart.receive(Array.from('reboot\r', (c) => c.charCodeAt(0)));
+    const result = machine.run();
+    expect(result.halted).toBe(true);
+    expect(lf(result.text)).toBe('reboot\n');
+    expect(machine.board.cpu.pc).toBe(0x0001); // HALT の次の番地で止まっている
   });
 
   it('起動のたびに、HostFS へ RESET と GET_VERSION を送る', () => {

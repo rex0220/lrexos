@@ -44,10 +44,17 @@ int bios_test_cancel_count(void);
 /* Break のフラグが立っているか。 */
 int bios_test_break_flag(void);
 
+/* bios_fs_connect の答えを決める（既定は、HostFS が無い: -EIO と版 0）。 */
+void bios_test_set_storage(int16_t status, uint16_t version);
+
 /*
- * 入力を使い切った後も OS が待ち続けたら、ここへ戻る（待つ繰り返しが止まらなくなるのを防ぐ）。
- * 使い方: if (setjmp(bios_test_exhausted) == 0) { 入力を待つ関数を呼ぶ; } else { 待ち続けた; }
+ * OS からテストへ戻る場所。戻らない関数（入力を待ち続ける繰り返し、bios_reboot、bios_halt）から、
+ * longjmp で戻る。setjmp の値で、何が起きたかが分かる。
+ * 使い方: switch (setjmp(bios_test_return)) { case 0: OS の関数を呼ぶ; break; case BIOS_TEST_WAITING: ... }
  */
-extern jmp_buf bios_test_exhausted;
+extern jmp_buf bios_test_return;
+#define BIOS_TEST_WAITING 1 /* 入力を使い切った後も、OS が入力を待ち続けた */
+#define BIOS_TEST_REBOOT  2 /* bios_reboot が呼ばれた */
+#define BIOS_TEST_HALT    3 /* bios_halt が呼ばれた */
 
 #endif

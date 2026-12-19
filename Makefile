@@ -38,8 +38,8 @@ OS_DATA_LOC := 0xF000
 # ---- OS のモジュール（docs/architecture.md の 1.3）。head は、領域の並びを決めるので先頭に置く ----
 ARCH_ASM   := arch/z80/head.s arch/z80/helpers.s
 BOARD_C    := boards/z80-lens/console.c boards/z80-lens/devices.c boards/z80-lens/hostfs.c
-KERNEL_C   := kernel/main.c kernel/tty.c kernel/klib.c
-SHELL_C    := shell/shell.c
+KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c
+SHELL_C    := shell/shell.c shell/parse.c shell/builtins.c
 COMMON_C   := $(KERNEL_C) $(SHELL_C)
 
 GENERATED_H := include/lrexos/version.h
@@ -90,11 +90,20 @@ build/lrexos.ihx: $(KERNEL_OBJS)
 HOST_CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude
 HOST_BIOS   := tests/host/bios_test.c
 HOST_HDRS   := $(wildcard tests/host/*.h)
-HOST_TESTS  := build/host/test_tty
+# テストごとに、試す共通の部分のソースを決める。テスト用の BIOS は、どれにもリンクする。
+HOST_SRC_tty   := kernel/tty.c kernel/klib.c
+HOST_SRC_error := kernel/error.c
+HOST_SRC_parse := shell/parse.c
+HOST_SRC_shell := $(COMMON_C)
+HOST_NAMES     := tty error parse shell
+HOST_TESTS     := $(HOST_NAMES:%=build/host/test_%)
 
-build/host/test_tty: tests/host/test_tty.c $(HOST_BIOS) kernel/tty.c kernel/klib.c $(HEADERS) $(HOST_HDRS) Makefile
-	@mkdir -p $(dir $@)
-	$(HOSTCC) $(HOST_CFLAGS) -o $@ tests/host/test_tty.c $(HOST_BIOS) kernel/tty.c kernel/klib.c
+define HOST_TEST_RULE
+build/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) $$(HEADERS) $$(HOST_HDRS) Makefile
+	@mkdir -p $$(dir $$@)
+	$$(HOSTCC) $$(HOST_CFLAGS) -o $$@ tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))
+endef
+$(foreach name,$(HOST_NAMES),$(eval $(call HOST_TEST_RULE,$(name))))
 
 test-host: $(HOST_TESTS)
 	@for t in $(HOST_TESTS); do ./$$t || exit 1; done

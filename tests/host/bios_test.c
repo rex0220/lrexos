@@ -37,7 +37,10 @@ static size_t  chunk_next;
 static int break_flag;
 static int cancel_count;
 
-jmp_buf bios_test_exhausted;
+static int16_t  storage_status;
+static uint16_t storage_version;
+
+jmp_buf bios_test_return;
 
 static void fail(const char *message)
 {
@@ -54,6 +57,14 @@ void bios_test_reset(void)
     chunk_next = 0;
     break_flag = 0;
     cancel_count = 0;
+    storage_status = -5; /* -EIO: HostFS が無い */
+    storage_version = 0;
+}
+
+void bios_test_set_storage(int16_t status, uint16_t version)
+{
+    storage_status = status;
+    storage_version = version;
 }
 
 static chunk_t *new_chunk(void)
@@ -155,12 +166,12 @@ const bios_info_t *bios_info(void)
 
 void bios_reboot(void)
 {
-    fail("bios_reboot is not expected in this test");
+    longjmp(bios_test_return, BIOS_TEST_REBOOT);
 }
 
 void bios_halt(void)
 {
-    fail("bios_halt is not expected in this test");
+    longjmp(bios_test_return, BIOS_TEST_HALT);
 }
 
 uint8_t bios_console_rx_ready(void)
@@ -169,7 +180,7 @@ uint8_t bios_console_rx_ready(void)
         chunk_t *chunk;
         if (chunk_next == chunk_count) {
             /* 入力を使い切ったのに、OS がまだ待っている。 */
-            longjmp(bios_test_exhausted, 1);
+            longjmp(bios_test_return, BIOS_TEST_WAITING);
         }
         chunk = &chunks[chunk_next++];
         fifo_head = 0;
@@ -223,6 +234,6 @@ uint8_t bios_dip_read(void)
 
 int16_t bios_fs_connect(uint16_t *version)
 {
-    *version = 0;
-    return -5; /* -EIO: Phase 1 のテスト用の BIOS には、ファイルの部分が無い */
+    *version = storage_version;
+    return storage_status;
 }

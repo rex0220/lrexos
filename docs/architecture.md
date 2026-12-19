@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.14（Phase 1 Step 1、骨組み・起動・tty の実装で決めた細部）　2026-12-19
+版 0.15（Phase 1 Step 2、行の解析・組み込みコマンド・エラーの文で決めた細部）　2026-12-19
 
 ## 0. この文書について
 
@@ -59,12 +59,12 @@
 | | `fd.c` | FD の表、`k_open` などのファイルの API |
 | | `program.c` | LRX の検査と読み込み、引数の配置、実行、後始末 |
 | | `syscall.c` | システムコールの振り分け、ポインタの検査、Break の確認 |
-| | `error.c` | エラーの英語の文（`include/lrexos/errtext.h` を libc と共有） |
+| | `error.c` | エラーの英語の文（`include/lrexos/errtext.h` を libc と共有）。`k_strerror` |
 | `fs/` | `path.c` | パスの解決と正規化（カレントディレクトリ・`.`・`..`・長さ） |
 | | `fs.c` | バックエンド（`bios_fs_*`）の呼び出しの薄い包み、`/dev` との振り分け |
 | `shell/` | `parse.c` | コマンド行の分割、引用符、リダイレクトの記号 |
 | | `shell.c` | 入力の繰り返し、コマンドの探し方、リダイレクトの付け外し |
-| | `builtins.c` | `help`・`cd`・`pwd`・`echo`・`reboot` |
+| | `builtins.c` | `help`・`cd`・`pwd`・`echo`・`reboot`（Phase 1 は `help`・`echo`・`reboot`） |
 | `include/lrexos/` | 共通のヘッダ | エラー番号、システムコールの番号と引数のブロック、LRX のヘッダ、`stat` と `readdir` の構造体、BIOS の API、版 |
 | `libc/` | 最小 libc | `crt0`（`libc/arch/z80/`）、システムコールの包み、`string.h`・`stdio.h` の一部、エラーの文 |
 | `commands/` | 外部コマンド | `ls`・`cat`・`cp`・`rm`・`mkdir`・`uname` |
@@ -217,6 +217,59 @@ shell_run:
 
 - `redirect_apply` は、入力（`<`）を先に、出力（`>`・`>>`）を後に開く（行の中で書いた順によらない）。両方が誤りのときは、入力のエラーを出す（要件 ERR-05）。`cat < a > a` と `cat < a >> a` は、入力で `a` を開いた後なので、出力を書くために開くところで EBUSY になり、実行されない（開いているファイルは、書くためには開けない。`syscall.md` 3.2）。
 - コマンドの探し方は要件 SH-04 のとおり。外部コマンドのパスは `fs/path.c` で正規化してから `program_run` に渡す。
+
+#### 行の解析
+
+（要件 SH-02、SH-03、MEM-05。`shell/parse.c`）
+
+- **AD-18** 行は、その場で区切る（別のバッファを持たない）。結果は、引数の配列（行の中を指す。最大 16 個と、終わりの NULL）、入力の名前、出力の名前、足す（`>>`）かどうか。
+  - 語は、空白と TAB で区切る。引用符（`"…"`・`'…'`）は、語の一部を囲める（`a"b c"d` は `ab cd` の 1 語）。引用符そのものは取り除く。`""` は、空の引数になる。
+  - 引用符の中では、空白・TAB・`<`・`>`・もう一方の引用符は、ただの文字である。
+  - リダイレクトの記号（`<`・`>`・`>>`）は、引用符の外なら、どこでも語を切る（`echo a>b` は `echo a > b`）。記号の後の 1 語が名前で、引数には数えない。行のどこに書いてもよい（`> f echo a` も同じ）。
+  - `2>f` は、引数 `2` と `> f` になる（標準エラー出力のリダイレクトは無い。要件 SH-03）。
+  - 空の行と、空白だけの行は、何もしない（誤りではない）。
+- 行の誤りは、左から読んで最初に確かになったものを 1 つだけ出し、コマンドを実行しない（要件 ERR-05）。文は `lrex: <文>` の形で出す（コマンド名がまだ決まらないので、シェルの名前を使う）。
+
+| 誤り | 確かになる位置 | 文 |
+|---|---|---|
+| 引数が 16 個を超える | 17 個目の引数の始め | `too many arguments` |
+| 同じ向きのリダイレクトが 2 つある | 2 つ目の記号 | `too many redirections` |
+| リダイレクトの名前が無い | 記号の後の、行の終わりか、次の記号 | `missing file name` |
+| 引用符が閉じていない | 行の終わり | `unterminated quote` |
+| コマンドが無い（リダイレクトだけの行） | 行の終わり（ほかの誤りが無いとき） | `missing command` |
+
+  - 例: `cat < a < "b` は、2 つ目の `<` で `too many redirections`（引用符は、まだ読んでいない）。`echo "a > b` は `unterminated quote`（`>` は引用符の中）。`cat <<x` と `cat >>> x` は `missing file name`。`> f` は `missing command`（ファイルを作らない）。
+  - これらはエラー番号ではない。エラー番号の文（`syscall.md` 5 章）とは別に、`shell/parse.c` が持つ。
+  - 名前が空（`> ""`）は、行の誤りにしない。開くときに ENOENT になる（空のパス。`syscall.md` 1.5）。
+
+#### コマンドの実行（Phase 1）
+
+- エラーは、`<コマンド名>: <エラーの文>` と改行で出す（要件 SH-05）。コマンド名は、打たれたままの最初の引数。リダイレクトのファイルを開けないときも、この形で出す。
+- Phase 1 には、FD とファイルがまだ無い。次の 2 つは、後の Phase までの仮の動きとする。
+  - リダイレクトのある行は、`<コマンド名>: Function not implemented`（ENOSYS）を出して、実行しない（組み込みコマンドでも、無いコマンドでも同じ。リダイレクトを開くのは、コマンドを探すより先のため）。Phase 2 で FD の表を、Phase 4 でリダイレクトを足す。
+  - 組み込みコマンドに無い名前は、HostFS に接続できていなければ `<名前>: I/O error`（EIO。最終の形と同じ。3.1）、接続できていれば `<名前>: Function not implemented`（ENOSYS。外部プログラムの実行は Phase 3）。
+- 組み込みコマンドの出力は、Phase 1 では tty に直接書く（Phase 2 から、FD 1・FD 2 を通す）。
+- **AD-19** `help` は、その版で使えるものだけを載せる（使えないコマンドを見せない）。形は次のとおりとし、Phase が進むたびに行を足す。Phase 1 は、`Built-in commands:` の行と、`help`・`echo`・`reboot` の 3 行だけを出す。
+
+```text
+Built-in commands:
+  help            show this help
+  cd [dir]        change the current directory
+  pwd             print the current directory
+  echo [arg...]   print the arguments
+  reboot          restart the OS
+External commands (in /bin):
+  ls [path]   cat [file...]   cp src dst   rm file...
+  mkdir dir...   uname   hello [arg...]
+Redirection:
+  command < file   command > file   command >> file
+```
+
+- `echo` にオプションは無い（`echo -n` は `-n` を出す）。引数が無ければ、改行だけを出す。
+- **AD-20** `reboot` は、受信してまだ読んでいない文字を捨ててから（`bios_console_cancel`）、起動し直す。
+  - 理由: Enter が CR LF のとき、`reboot` の行は CR で決まり、LF が受信に残る。起動は CR の印を消すので（`syscall.md` SC-18）、残った LF が空の行になり、プロンプトが 2 つ出る。
+  - `reboot` の後ろに続けて打ってあった文字も捨てる（起動し直す前の入力を、新しい起動に持ち込まない）。LF が `reboot` より後に届いた場合は、空の行が 1 つ増える（防がない）。
+  - Z80-Lens の Reset と電源投入の起動は、受信を捨てない（`bios.md` の `bios_init`）。
 
 ### 3.3 外部プログラムの実行
 
@@ -614,6 +667,9 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-15 | カーネルとシェルの内部の宣言は `kernel/kernel.h`・`shell/shell.h` に置き、相対パスで include する。小さな共通の関数は `kernel/klib.c` に集める | 内部の関数をアプリから見える `include/lrexos/` に出さない。include のパスを増やさない |
 | AD-16 | `VERSION` は、開発中の Phase が出す版にする。開発中の印は付けない | 起動の表示と `uname` の形を、版によって変えない |
 | AD-17 | `external/z80-lens` は、手元では `make link` が作る作業コピーへのリンク、CI では `z80-lens.ref` の SHA。手元で使う層が違えば警告を出す | 2 つのリポジトリを同時に直せる。固定した版での合格は CI が確かめる |
+| AD-18 | 行は、その場で区切る。行の誤りは、左から読んで最初に確かになった 1 つを `lrex: <文>` で出す（5 種類） | 別のバッファが要らない。どの誤りが出るかが一意に決まる（要件 ERR-05）。何が誤りかを、エラー番号の文より具体的に伝える |
+| AD-19 | `help` は、その版で使えるものだけを載せる | 使えないコマンドを見せない。版ごとの表示が、そのまま確かめられる |
+| AD-20 | `reboot` は、受信してまだ読んでいない文字を捨ててから起動し直す | Enter が CR LF のときに、残った LF でプロンプトが 2 つ出るのを防ぐ |
 
 ## 付録 A. Phase 0 の技術検証の記録
 
@@ -972,3 +1028,4 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消す）
 | 0.12 | 2026-12-19 | Codex 再レビュー（2 回目）の指摘を反映し、付録 B.8 に記録した。後始末の例外に CLOSEDIR を含めた（3.5、AD-06）。`lrx-builder` が検査で失敗したときに前の `.lrx` を消すことを足した（5.1）。`lrx-builder` の検査に、入口の位置を足した（5.2） |
 | 0.13 | 2026-12-19 | Codex 再レビュー（3 回目）の結果を、付録 B.9 に記録した。本文は変えていない |
 | 0.14 | 2026-12-19 | Phase 1 Step 1（骨組み・起動・BIOS のコンソール・tty・起動の表示）の実装で決めた細部を足した。`kernel/klib.c` と内部のヘッダ（1.3、AD-15）、`0x0008` の Phase 3 までの中身と、予期しない RST の表示の形（2.2、AD-04）、シェルの行の入力と Ctrl-D（3.2）、`VERSION` の値（3.7、AD-16）、`make link`・`make clean` と成果物の置き場所（5.1）、入力待ちの検出と試験用のデバイス、`external/z80-lens` の作り方（6.1、AD-17） |
+| 0.15 | 2026-12-19 | Phase 1 Step 2（行の解析・組み込みコマンド・エラーの文）で決めた細部を足した。行の解析の決まりと、行の誤りの 5 つの文（3.2、AD-18）、Phase 1 の仮の動き（リダイレクトと外部コマンド）、`help` の形（AD-19）、`echo`、`reboot` が受信を捨てること（AD-20） |

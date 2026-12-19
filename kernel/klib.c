@@ -16,6 +16,18 @@ uint16_t k_strlen(const char *s)
     return (uint16_t)(p - s);
 }
 
+uint8_t k_streq(const char *a, const char *b)
+{
+    while (*a == *b) {
+        if (*a == '\0') {
+            return 1;
+        }
+        a++;
+        b++;
+    }
+    return 0;
+}
+
 uint8_t k_format_u16(uint16_t value, char *buf)
 {
     /* 割り算を使わず、10000・1000・100・10 を引いて数える */

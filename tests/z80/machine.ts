@@ -148,3 +148,58 @@ export class LrexMachine {
 export function lf(text: string): string {
   return text.replace(/\r\n/g, '\n');
 }
+
+/** 版の文字列（VERSION ファイル）。 */
+export const VERSION = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
+/** 起動直後のプロンプト（要件 BOOT-03）。 */
+export const PROMPT = 'lrex:/$ ';
+
+/** 起動の表示から、最初のプロンプトまで（docs/architecture.md の 3.7）。改行は LF。 */
+export function banner(storage: string): string {
+  return [
+    `LrexOS v${VERSION}`,
+    'Copyright (c) 2026 rex0220',
+    'Licensed under the MIT License.',
+    '',
+    'Platform : Z80-Lens',
+    'CPU      : Z80',
+    'Memory   : 64 KiB',
+    `Storage  : ${storage}`,
+    '',
+    PROMPT,
+  ].join('\n');
+}
+
+/** HostFS のポート（docs/hostfs-protocol.md の 2 章）。 */
+export const HOSTFS_PORTS: readonly number[] = Array.from({ length: 16 }, (_, index) => 0x40 + index);
+
+/** 接続の手順（RESET・GET_VERSION）にだけ答える、試験用の HostFS。 */
+export class VersionOnlyHostFs implements IODevice {
+  readonly commands: number[] = [];
+  private status = 0x00;
+  private argument = 0;
+
+  constructor(private readonly version: number) {}
+
+  read(port: number): number {
+    switch (port) {
+      case 0x40:
+        return this.status;
+      case 0x46:
+        return this.argument & 0xFF;
+      case 0x47:
+        return (this.argument >> 8) & 0xFF;
+      default:
+        return 0x00;
+    }
+  }
+
+  write(port: number, value: number): void {
+    if (port !== 0x40) {
+      return;
+    }
+    this.commands.push(value);
+    this.status = 0x00;
+    this.argument = value === 0x02 ? this.version : 0;
+  }
+}

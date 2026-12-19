@@ -1,60 +1,7 @@
 // Phase 1: 起動の表示・プロンプト・行の入力・Ctrl-C・予期しない RST を、Z80 で動かして確かめる。
 // （docs/architecture.md の 3.1・3.6・3.7、AD-04。docs/syscall.md の 4.2。docs/bios.md の 9 章）
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { IODevice } from '@z80-lens/core';
-import { LrexMachine, lf } from './machine';
-
-const VERSION = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
-const PROMPT = 'lrex:/$ ';
-
-function banner(storage: string): string {
-  return [
-    `LrexOS v${VERSION}`,
-    'Copyright (c) 2026 rex0220',
-    'Licensed under the MIT License.',
-    '',
-    'Platform : Z80-Lens',
-    'CPU      : Z80',
-    'Memory   : 64 KiB',
-    `Storage  : ${storage}`,
-    '',
-    PROMPT,
-  ].join('\n');
-}
-
-const HOSTFS_PORTS: readonly number[] = Array.from({ length: 16 }, (_, index) => 0x40 + index);
-
-/** 接続の手順（RESET・GET_VERSION）にだけ答える、試験用の HostFS。 */
-class VersionOnlyHostFs implements IODevice {
-  readonly commands: number[] = [];
-  private status = 0x00;
-  private argument = 0;
-
-  constructor(private readonly version: number) {}
-
-  read(port: number): number {
-    switch (port) {
-      case 0x40:
-        return this.status;
-      case 0x46:
-        return this.argument & 0xFF;
-      case 0x47:
-        return (this.argument >> 8) & 0xFF;
-      default:
-        return 0x00;
-    }
-  }
-
-  write(port: number, value: number): void {
-    if (port !== 0x40) {
-      return;
-    }
-    this.commands.push(value);
-    this.status = 0x00;
-    this.argument = value === 0x02 ? this.version : 0;
-  }
-}
+import { HOSTFS_PORTS, LrexMachine, PROMPT, VERSION, VersionOnlyHostFs, banner, lf } from './machine';
 
 describe('起動（要件 BOOT-01〜BOOT-03）', () => {
   it('HostFS が無いボードでも、起動の表示とプロンプトを出して、入力を待つ', () => {
@@ -95,19 +42,19 @@ describe('起動（要件 BOOT-01〜BOOT-03）', () => {
 });
 
 describe('行の入力（要件 CON-03、CON-04）', () => {
-  it('打った文字をエコーし、改行でプロンプトに戻る', () => {
+  it('打った文字をエコーし、改行で行が決まって、プロンプトに戻る', () => {
     const machine = new LrexMachine();
-    expect(machine.type('abc')).toBe('abc');
-    expect(machine.type('\r')).toBe(`\n${PROMPT}`);
+    expect(machine.type('echo abc')).toBe('echo abc');
+    expect(machine.type('\r')).toBe(`\nabc\n${PROMPT}`);
   });
 
   it('CR・LF・CR LF のどれも、1 つの改行になる（docs/syscall.md の SC-18）', () => {
     const machine = new LrexMachine();
-    expect(machine.type('a\r')).toBe(`a\n${PROMPT}`);
-    expect(machine.type('b\n')).toBe(`b\n${PROMPT}`);
-    expect(machine.type('c\r\n')).toBe(`c\n${PROMPT}`);
+    expect(machine.type('echo a\r')).toBe(`echo a\na\n${PROMPT}`);
+    expect(machine.type('echo b\n')).toBe(`echo b\nb\n${PROMPT}`);
+    expect(machine.type('echo c\r\n')).toBe(`echo c\nc\n${PROMPT}`);
     // CR の後の LF が、遅れて届く場合
-    expect(machine.type('d\r')).toBe(`d\n${PROMPT}`);
+    expect(machine.type('echo d\r')).toBe(`echo d\nd\n${PROMPT}`);
     expect(machine.type('\n')).toBe('');
     // LF が 2 つなら、空の行が 1 つ
     expect(machine.type('\n\n')).toBe(`\n${PROMPT}\n${PROMPT}`);
@@ -127,7 +74,8 @@ describe('行の入力（要件 CON-03、CON-04）', () => {
     expect(machine.type('yz')).toBe('');
     // 1 文字を消すと、1 文字だけ入る
     expect(machine.type('\x08q!')).toBe('\b \bq');
-    expect(machine.type('\r')).toBe(`\n${PROMPT}`);
+    // 行は、x が 126 個と q（シェルが、その名前のコマンドを探す。HostFS が無いので I/O error）
+    expect(machine.type('\r')).toBe(`\n${'x'.repeat(126)}q: I/O error\n${PROMPT}`);
   });
 
   it('TAB と 0x80 以上は文字として受け、ほかの制御文字は無視する', () => {
@@ -140,7 +88,7 @@ describe('行の入力（要件 CON-03、CON-04）', () => {
   it('シェルの行の入力では、Ctrl-D を無視する（行の先頭でも、途中でも）', () => {
     const machine = new LrexMachine();
     expect(machine.type('\x04')).toBe('');
-    expect(machine.type('a\x04b\r')).toBe(`ab\n${PROMPT}`);
+    expect(machine.type('echo a\x04b\r')).toBe(`echo ab\nab\n${PROMPT}`);
   });
 });
 
@@ -165,7 +113,7 @@ describe('Ctrl-C（要件 CON-05。docs/architecture.md の 3.6）', () => {
     const machine = new LrexMachine();
     machine.type('abc');
     machine.sendBreak();
-    expect(machine.type('ok\r')).toBe(`ok\n${PROMPT}`);
+    expect(machine.type('echo ok\r')).toBe(`echo ok\nok\n${PROMPT}`);
   });
 
   it('受信 FIFO が満杯で、文字 0x03 が入らなくても、同じに動く', () => {
@@ -175,7 +123,7 @@ describe('Ctrl-C（要件 CON-05。docs/architecture.md の 3.6）', () => {
     expect(machine.board.uart.getState().rxCount).toBe(capacity);
     expect(machine.sendBreak()).toBe(`^C\n${PROMPT}`);
     expect(machine.board.uart.getState().rxCount).toBe(0);
-    expect(machine.type('ok\r')).toBe(`ok\n${PROMPT}`);
+    expect(machine.type('echo ok\r')).toBe(`echo ok\nok\n${PROMPT}`);
   });
 
   it('続けて 2 回受けても、止まらない', () => {
@@ -189,7 +137,7 @@ describe('Ctrl-C（要件 CON-05。docs/architecture.md の 3.6）', () => {
 
   it('CR の後の Ctrl-C は、CR の印を消す（次の LF は、空の行になる）', () => {
     const machine = new LrexMachine();
-    machine.type('a\r');
+    machine.type('echo a\r');
     machine.sendBreak();
     expect(machine.type('\n')).toBe(`\n${PROMPT}`);
   });

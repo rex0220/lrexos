@@ -12,13 +12,20 @@
 
 /* ---- 資源の上限（要件 MEM-05）---- */
 #define K_LINE_MAX 127 /* コマンド行と、tty の 1 行の文字数（改行と NUL を除く） */
+#define K_ARG_MAX  16  /* 引数の数（コマンド名を含む） */
 
 /* ---- 小さな関数（kernel/klib.c）---- */
 uint16_t k_strlen(const char *s);
+/* 2 つの文字列が同じなら 1、違えば 0。 */
+uint8_t k_streq(const char *a, const char *b);
 /* 10 進にして buf に書き、NUL で終える。文字数を返す。buf は 6 バイト以上。 */
 uint8_t k_format_u16(uint16_t value, char *buf);
 /* 16 進 4 桁（大文字）にして buf に書き、NUL で終える。buf は 5 バイト以上。 */
 void k_format_hex16(uint16_t value, char *buf);
+
+/* ---- エラーの文（kernel/error.c。docs/syscall.md の 5 章）---- */
+/* エラー番号の英語の文。負の値でも正の値でもよい。表に無ければ "Unknown error"。 */
+const char *k_strerror(int16_t error);
 
 /* ---- tty（kernel/tty.c。docs/syscall.md の 4.2）---- */
 void tty_init(void);
@@ -43,6 +50,10 @@ void tty_interrupt(void);
 
 /* ---- 起動（kernel/main.c）---- */
 void kmain(void);                                /* arch/ の起動のコードが呼ぶ。戻らない */
+/* 起動のときの HostFS への接続の結果。0 は接続できた。負の値はエラー番号（接続できていない）。 */
+int16_t kernel_storage_status(void);
+/* 受信してまだ読んでいない文字を捨ててから、起動し直す（docs/architecture.md の AD-20）。戻らない。 */
+void kernel_reboot(void);
 void kernel_unexpected_rst(uint16_t address);    /* arch/ が、予期しない RST で呼ぶ */
 
 #endif

@@ -73,6 +73,7 @@ static void test_print_bytes(const unsigned char *bytes, size_t length)
 
 static int test_finish(const char *suite)
 {
+    (void)test_print_bytes; /* CHECK_BYTES を使わないテストで、「使われない関数」の警告を出さない */
     printf("%s: %d checks, %d failures\n", suite, test_checks, test_failures);
     return test_failures == 0 ? 0 : 1;
 }

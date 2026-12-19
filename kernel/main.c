@@ -8,6 +8,9 @@
 #include "../shell/shell.h"
 #include "kernel.h"
 
+/* 起動のときの HostFS への接続の結果（0 か、負のエラー番号） */
+static int16_t storage_status;
+
 static void put_number(uint16_t value)
 {
     char digits[6];
@@ -16,7 +19,7 @@ static void put_number(uint16_t value)
 }
 
 /* 起動の表示。ボードと CPU の名前は BIOS から受け取る（共通の部分には書かない）。 */
-static void banner(int16_t fs_status, uint16_t fs_version)
+static void banner(uint16_t fs_version)
 {
     const bios_info_t *info = bios_info();
 
@@ -31,7 +34,7 @@ static void banner(int16_t fs_status, uint16_t fs_version)
     tty_puts("\nMemory   : ");
     put_number(info->memory_kib);
     tty_puts(" KiB\nStorage  : ");
-    if (fs_status >= 0) {
+    if (storage_status >= 0) {
         tty_puts(info->storage);
         tty_puts(" (protocol ");
         put_number(fs_version);
@@ -53,14 +56,25 @@ static void banner(int16_t fs_status, uint16_t fs_version)
 void kmain(void)
 {
     uint16_t fs_version;
-    int16_t fs_status;
 
     bios_init();
     /* 起動のたびに HostFS へ RESET を送り、版を確かめる。無くても、合わなくても、シェルは起動する。 */
-    fs_status = bios_fs_connect(&fs_version);
+    storage_status = bios_fs_connect(&fs_version);
     tty_init();
-    banner(fs_status, fs_version);
+    banner(fs_version);
     shell_run();
+}
+
+int16_t kernel_storage_status(void)
+{
+    return storage_status;
+}
+
+void kernel_reboot(void)
+{
+    /* Enter が CR LF のときに残る LF などを、新しい起動に持ち込まない。 */
+    bios_console_cancel();
+    bios_reboot();
 }
 
 void kernel_unexpected_rst(uint16_t address)

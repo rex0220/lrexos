@@ -24,7 +24,7 @@ static void start(void)
 
 static int read_line(void)
 {
-    if (setjmp(bios_test_exhausted) != 0) {
+    if (setjmp(bios_test_return) != 0) {
         return WAITING;
     }
     return tty_read_line(line);
@@ -32,7 +32,7 @@ static int read_line(void)
 
 static int read_bytes(uint16_t len)
 {
-    if (setjmp(bios_test_exhausted) != 0) {
+    if (setjmp(bios_test_return) != 0) {
         return WAITING;
     }
     return tty_read(buffer, len);

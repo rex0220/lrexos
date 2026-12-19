@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 1（v0.1.0）を終えた**（2026-12-19。タグ `v0.1.0`）。次は Phase 2（v0.2.0）。起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`echo`・`reboot`）がある。ファイルとリダイレクトと外部コマンドは、まだ無い（Phase 2〜4）。段階が進んだら、この行を直す。
+- **今の段階: Phase 2（v0.2.0）の途中**（2026-12-19 に着手。Phase 1 は、タグ `v0.1.0`）。はじめに、Z80-Lens の側（Stage 4a: 履歴の分岐の禁止 → `src/hostfs/` → HostFS のデバイス → lrexos モード）を進める。要件は Z80-Lens の `docs/requirements.md` の Stage 4 の節、設計と計画は Z80-Lens の `docs/architecture.md` の「Stage 4a」の節。lrexos の側には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`echo`・`reboot`）がある。ファイルとリダイレクトと外部コマンドは、まだ無い（Phase 2〜4）。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図

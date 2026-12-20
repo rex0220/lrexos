@@ -6,8 +6,11 @@
  * 組み込みコマンドの出力の道（FD 1・FD 2。AD-26）は、FD を差し替えて、組み込みコマンドを直接呼んで確かめる。
  * 外部コマンド（AD-28。要件 SH-04、SH-06、EXE-04）は、小さな LRX を置き、アプリの代わりの関数で確かめる。
  * リダイレクト（AD-31。要件 SH-03、SH-05、FS-09、ERR-05）は、組み込みコマンドと、アプリの代わりで確かめる。
+ * パイプ（AD-23、AD-24。要件 SH-07、ERR-05、syscall.md の SC-29）は、名前でふるまいを変えるアプリの代わりで確かめる。
+ * 本物の HostFS では起こせない誤り（一時ファイルの CLOSE・OPEN・STAT の失敗）も、ここで起こす（6.1）。
  * LRX の検査そのものは test_program.c が確かめる。
  */
+#include <lrexos/bios.h>
 #include <lrexos/errno.h>
 #include <lrexos/lrx.h>
 #include <lrexos/version.h>
@@ -38,7 +41,10 @@
     "  echo [arg...]   print the arguments\r\n"             \
     "  reboot          restart the OS\r\n"                  \
     "External commands (in /bin):\r\n"                     \
-    "  ls [path]   cat [file...]   hello [arg...]\r\n"
+    "  ls [path]   cat [file...]   hello [arg...]\r\n"     \
+    "Redirection and pipes:\r\n"                           \
+    "  command < file   command > file   command >> file\r\n" \
+    "  command | command\r\n"
 /* ファイルに書いた help（LF のまま） */
 #define HELP_LF                                           \
     "Built-in commands:\n"                                \
@@ -48,7 +54,10 @@
     "  echo [arg...]   print the arguments\n"             \
     "  reboot          restart the OS\n"                  \
     "External commands (in /bin):\n"                     \
-    "  ls [path]   cat [file...]   hello [arg...]\n"
+    "  ls [path]   cat [file...]   hello [arg...]\n"       \
+    "Redirection and pipes:\n"                             \
+    "  command < file   command > file   command >> file\n" \
+    "  command | command\n"
 
 /* 入力を用意した後に、OS を起動する。OS がテストへ戻った理由（BIOS_TEST_*）を返す。 */
 static int boot(void)
@@ -567,10 +576,13 @@ enum {
     APP_PRINT_ARGS, /* 引数を 1 行に 1 つ、FD 1 に書いて、app_status を返す */
     APP_EXIT_EINTR, /* Ctrl-C で終わったときと同じに、program_exit(-EINTR) */
     APP_CHANGE_FDS, /* FD 1 を閉じて /out を開き、/home/readme.txt を開いたまま返す */
-    APP_COPY_INPUT  /* FD 0 を終わりまで読んで、FD 1 に書く（FD 0 を tty にしたままでは使わない） */
+    APP_COPY_INPUT, /* FD 0 を終わりまで読んで、FD 1 に書く（FD 0 を tty にしたままでは使わない） */
+    APP_BY_NAME     /* argv[0] でふるまいを変える（パイプのテスト。named_app） */
 };
 static int      app_mode;
 static uint16_t app_status;
+
+static uint16_t named_app(uint16_t argc, uint16_t argv);
 
 static uint16_t peek16(uint16_t address)
 {
@@ -599,6 +611,8 @@ static uint16_t shell_app(uint16_t argc, uint16_t argv)
         }
         return 0;
     }
+    case APP_BY_NAME:
+        return named_app(argc, argv);
     default:
         for (index = 0; index < argc; index++) {
             const char *arg = (const char *)K_APP_PTR(peek16((uint16_t)(argv + index * 2u)));
@@ -1082,6 +1096,645 @@ TEST(redirect_failure_after_the_input)
     CHECK_INT(bios_test_fs_open_handles(), 0);
 }
 
+/* ---- パイプ（要件 SH-07、ERR-05。AD-23、AD-24、syscall.md の SC-29）---- */
+
+/*
+ * 段の記録: 名前でふるまいを変えるアプリ（named_app）は、始まったときに「名前:今ある一時ファイルの番号/HostFS の
+ * ハンドルの数 」を足す（ローダーは、アプリを始める前に LRX を閉じる）。
+ */
+static char    app_log[512];
+static int16_t guard_results[6]; /* guard が見た、.pipe0〜.pipe2 への open と unlink の結果 */
+
+static const char *pipe_file(uint8_t number)
+{
+    static char name[sizeof K_PIPE_PREFIX + 1];
+    memcpy(name, K_PIPE_PREFIX, sizeof K_PIPE_PREFIX - 1);
+    name[sizeof K_PIPE_PREFIX - 1] = (char)('0' + number);
+    name[sizeof K_PIPE_PREFIX] = '\0';
+    return name;
+}
+
+static void log_stage(const char *name)
+{
+    char    numbers[K_PIPE_COUNT + 1];
+    uint8_t number;
+    size_t  count = 0;
+    size_t  used = strlen(app_log);
+    for (number = 0; number < K_PIPE_COUNT; number++) {
+        if (bios_test_fs_type(pipe_file(number)) != 0) {
+            numbers[count++] = (char)('0' + number);
+        }
+    }
+    numbers[count] = '\0';
+    /* 足りなければ切れる（記録が比べる値と違って、テストが失敗する） */
+    (void)snprintf(app_log + used, sizeof app_log - used, "%.16s:%s/%d ", name, numbers, bios_test_fs_open_handles());
+}
+
+static void copy_input(void)
+{
+    uint8_t buf[8];
+    int16_t length;
+    while ((length = k_read(0, buf, sizeof buf)) > 0) {
+        (void)k_write(1, buf, (uint16_t)length);
+    }
+}
+
+/*
+ * 名前でふるまいを変えるアプリ:
+ *   cat    FD 0 を終わりまで FD 1 に写す
+ *   brk    Break のフラグを立ててから、引数を書く（段の最中の Ctrl-C。main の return の前）
+ *   intr   program_exit(-EINTR)（Ctrl-C で終わった段）
+ *   reopen FD 0〜2 を閉じて、/home/readme.txt・/out2・/dev/tty を開き直し、FD 0 を FD 1 に写す
+ *   fill   FD 2 を閉じ、FD 2〜7 を /home/readme.txt で埋めて、もう一度記録する
+ *   guard  FD 0・1 を閉じてから、.pipe0〜.pipe2 を、アプリのシステムコールの道（k_app_open・k_app_unlink）で、
+ *          書くために作って閉じ、消す。結果を guard_results に置く
+ *   ほか   引数を 1 行に 1 つ書いて、app_status を返す
+ */
+static uint16_t named_app(uint16_t argc, uint16_t argv)
+{
+    const char *name = (const char *)K_APP_PTR(peek16(argv));
+    uint16_t    index;
+    log_stage(name);
+    if (strcmp(name, "cat") == 0) {
+        copy_input();
+        return 0;
+    }
+    if (strcmp(name, "intr") == 0) {
+        program_exit(-EINTR);
+        return 0; /* 来ない */
+    }
+    if (strcmp(name, "reopen") == 0) {
+        (void)k_close(0);
+        (void)k_close(1);
+        (void)k_close(2);
+        (void)k_open("/home/readme.txt", O_READ);
+        (void)k_open("/out2", O_WRITE | O_CREATE | O_TRUNC);
+        (void)k_open("/dev/tty", O_WRITE);
+        copy_input();
+        return 0;
+    }
+    if (strcmp(name, "fill") == 0) {
+        (void)k_close(2);
+        while (k_open("/home/readme.txt", O_READ) >= 0) {
+        }
+        log_stage(name);
+        return 0;
+    }
+    if (strcmp(name, "guard") == 0) {
+        uint8_t number;
+        (void)k_close(0);
+        (void)k_close(1);
+        for (number = 0; number < 3; number++) {
+            int16_t fd = k_app_open(pipe_file(number), O_WRITE | O_CREATE);
+            guard_results[number * 2] = fd;
+            if (fd >= 0) {
+                (void)k_close((uint16_t)fd);
+            }
+            guard_results[number * 2 + 1] = k_app_unlink(pipe_file(number));
+        }
+        return 0;
+    }
+    if (strcmp(name, "brk") == 0) {
+        bios_test_break_now();
+    }
+    for (index = 0; index < argc; index++) {
+        const char *arg = (const char *)K_APP_PTR(peek16((uint16_t)(argv + index * 2u)));
+        (void)shell_write(1, arg);
+        (void)shell_write(1, "\n");
+    }
+    return app_status;
+}
+
+/* prepare_bin の状態に、/tmp と、名前でふるまいを変えるアプリを足す（起動はしない） */
+static void prepare_pipes(void)
+{
+    prepare_bin(APP_BY_NAME);
+    bios_test_fs_mkdir("/tmp");
+    put_program("/bin/cat");
+    put_program("/bin/brk");
+    put_program("/bin/intr");
+    put_program("/bin/reopen");
+    put_program("/bin/fill");
+    put_program("/bin/guard");
+    app_log[0] = '\0';
+}
+
+static int session_pipes(const char *text)
+{
+    prepare_pipes();
+    bios_test_type(text);
+    return boot();
+}
+
+/* 行の終わりに、HostFS のハンドルも、FD 3〜7 も残っていない */
+#define CHECK_NOTHING_LEFT()                                         \
+    do {                                                             \
+        uint16_t left_fd;                                            \
+        CHECK_INT(bios_test_fs_open_handles(), 0);                   \
+        for (left_fd = 3; left_fd < LRX_FD_MAX; left_fd++) {         \
+            CHECK_INT(k_open("/dev/null", O_READ), (int16_t)left_fd); \
+        }                                                            \
+        for (left_fd = 3; left_fd < LRX_FD_MAX; left_fd++) {         \
+            CHECK_INT(k_close(left_fd), 0);                          \
+        }                                                            \
+    } while (0)
+
+/* first〜last の番号の一時ファイルが無い */
+#define CHECK_NO_PIPES(first, last)                                  \
+    do {                                                             \
+        uint8_t pipe_number;                                         \
+        for (pipe_number = (first); pipe_number <= (last); pipe_number++) { \
+            CHECK_INT(bios_test_fs_type(pipe_file(pipe_number)), 0); \
+        }                                                            \
+    } while (0)
+
+TEST(pipe_passes_the_output_to_the_next_stage)
+{
+    /* 前の段の FD 1 を一時ファイルに書き、次の段がそれを FD 0 で読む。最後の段は tty に出る */
+    CHECK_INT(session_pipes("hello a 'b c' | cat\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a 'b c' | cat\r\n"
+                       "hello\r\n"
+                       "a\r\n"
+                       "b c\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/1 cat:0/1 ");
+    CHECK_INT(bios_test_program()->calls, 2);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 1);
+    CHECK_INT(bios_test_fs_type("/tmp"), BIOS_TYPE_DIR);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_with_builtins)
+{
+    /* 組み込みコマンドも段になる。標準入力を読まない組み込みコマンドは、前の段の出力を捨てる */
+    CHECK_INT(session_pipes("echo x  y | cat\r"
+                            "hello | echo z\r"
+                            "pwd | cat | cat\r"
+                            "help | cat\r"
+                            "echo a | echo b | cat\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo x  y | cat\r\n"
+                       "x y\r\n"
+                PROMPT "hello | echo z\r\n"
+                       "z\r\n"
+                PROMPT "pwd | cat | cat\r\n"
+                       "/\r\n"
+                PROMPT "help | cat\r\n" HELP_TEXT
+                PROMPT "echo a | echo b | cat\r\n"
+                       "b\r\n" PROMPT);
+    CHECK_STR(app_log, "cat:0/1 hello:0/1 cat:01/2 cat:1/1 cat:0/1 cat:1/1 ");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_names_alternate_and_later_output_is_shorter)
+{
+    /* 読み終えた一時ファイルはすぐ消すので、4 段では .pipe0・.pipe1・.pipe0 になる。3 段目の出力は 1 段目より短く、
+     * 古い中身は残らない（作るたびに O_TRUNC） */
+    CHECK_INT(session_pipes("hello a b c | cat | cat | cat\r"
+                            "hello long-argument | cat | hello s | cat\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a b c | cat | cat | cat\r\n"
+                       "hello\r\na\r\nb\r\nc\r\n"
+                PROMPT "hello long-argument | cat | hello s | cat\r\n"
+                       "hello\r\ns\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/1 cat:01/2 cat:01/2 cat:0/1 hello:0/1 cat:01/2 hello:01/2 cat:0/1 ");
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 6);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_with_redirections)
+{
+    /* 入力は最初の段の FD 0、出力は最後の段の FD 1。出力は最初の段の前に開き、前の段の間は保留する（FD の表に無い） */
+    CHECK_INT(session_pipes("hello a | cat > /out\r"
+                            "cat < /home/readme.txt | cat >> /out\r"
+                            "< /home/readme.txt cat | hello x | cat > /out3\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat > /out\r\n"
+                PROMPT "cat < /home/readme.txt | cat >> /out\r\n"
+                PROMPT "< /home/readme.txt cat | hello x | cat > /out3\r\n" PROMPT);
+    CHECK_FILE("/out", "hello\na\nhi\n");
+    CHECK_FILE("/out3", "hello\nx\n");
+    CHECK_STR(app_log, "hello:0/2 cat:0/2 cat:0/3 cat:0/2 cat:0/3 hello:01/3 cat:1/2 ");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_redirection_errors_name_the_first_or_last_stage)
+{
+    /* < を開けなければ最初の段、>・>> を開けなければ最後の段の名前で出し、どの段も実行せず、一時ファイルも作らない */
+    CHECK_INT(session_pipes("nosuch < /nosuch | hello\r"
+                            "hello < /home | cat\r"
+                            "hello | cat > /nosuch/out\r"
+                            "hello | x | nosuch >> /home\r"
+                            "hello < /home/readme.txt | cat > /home/readme.txt\r"
+                            "hello < /nosuch | cat > /new\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "nosuch < /nosuch | hello\r\n"
+                       "nosuch: No such file or directory\r\n"
+                PROMPT "hello < /home | cat\r\n"
+                       "hello: Is a directory\r\n"
+                PROMPT "hello | cat > /nosuch/out\r\n"
+                       "cat: No such file or directory\r\n"
+                PROMPT "hello | x | nosuch >> /home\r\n"
+                       "nosuch: Is a directory\r\n"
+                PROMPT "hello < /home/readme.txt | cat > /home/readme.txt\r\n"
+                       "cat: Resource busy\r\n"
+                PROMPT "hello < /nosuch | cat > /new\r\n"
+                       "hello: No such file or directory\r\n" PROMPT);
+    CHECK_INT(bios_test_program()->calls, 0);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_STAT), 0);
+    CHECK_NO_FILE("/new");
+    CHECK_FILE("/home/readme.txt", "hi\n");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_refuses_cd_and_reboot)
+{
+    /* 段が 2 つ以上の行の cd・reboot は、左から見て最初のものを断り、どの段も実行しない。リダイレクトも開かない。
+     * 名前がちょうど cd・reboot のときだけ（引用符は取り除いた後で比べる。/ のある名前は外部コマンド） */
+    CHECK_INT(session_pipes("echo a | cd /home\r"
+                            "reboot | echo a\r"
+                            "echo a | cd | reboot\r"
+                            "echo a | 'reboot' x\r"
+                            "nosuch < /nosuch | cd > /out\r"
+                            "echo cd | echo reboot\r"
+                            "echo a | /bin/cd\r"
+                            "cd /home\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a | cd /home\r\n"
+                       "lrex: cd: not allowed in a pipeline\r\n"
+                PROMPT "reboot | echo a\r\n"
+                       "lrex: reboot: not allowed in a pipeline\r\n"
+                PROMPT "echo a | cd | reboot\r\n"
+                       "lrex: cd: not allowed in a pipeline\r\n"
+                PROMPT "echo a | 'reboot' x\r\n"
+                       "lrex: reboot: not allowed in a pipeline\r\n"
+                PROMPT "nosuch < /nosuch | cd > /out\r\n"
+                       "lrex: cd: not allowed in a pipeline\r\n"
+                PROMPT "echo cd | echo reboot\r\n"
+                       "reboot\r\n"
+                PROMPT "echo a | /bin/cd\r\n"
+                       "/bin/cd: No such file or directory\r\n"
+                PROMPT "cd /home\r\n" PROMPT_HOME);
+    CHECK_NO_FILE("/out");
+    CHECK_INT(bios_test_program()->calls, 0);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_stage_errors_do_not_stop_the_line)
+{
+    /* 無いコマンド・実行できないファイルの段は、1 段の行と同じ文を出し、次の段は動く（空の一時ファイルを読む）。
+     * 終了コードは出さない */
+    prepare_pipes();
+    app_status = 3;
+    bios_test_type("echo a | nosuch | cat\r"
+                   "/home/readme.txt | hello x | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a | nosuch | cat\r\n"
+                       "nosuch: No such file or directory\r\n"
+                PROMPT "/home/readme.txt | hello x | cat\r\n"
+                       "/home/readme.txt: Exec format error\r\n"
+                       "hello\r\n"
+                       "x\r\n" PROMPT);
+    CHECK_STR(app_log, "cat:1/1 hello:01/2 cat:1/1 ");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_skips_the_names_that_exist)
+{
+    /* 既にある名前（利用者のファイルとディレクトリ）は使わず、無い名前の最小を使う。中身も名前も変えない */
+    prepare_pipes();
+    bios_test_fs_put("/tmp/.pipe0", "user0", 5);
+    bios_test_fs_mkdir("/tmp/.pipe1");
+    bios_test_fs_put("/tmp/.pipe3", "user3", 5);
+    bios_test_type("hello a | cat | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat | cat\r\n"
+                       "hello\r\na\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0123/1 cat:01234/2 cat:0134/1 ");
+    CHECK_FILE("/tmp/.pipe0", "user0");
+    CHECK_INT(bios_test_fs_type("/tmp/.pipe1"), BIOS_TYPE_DIR);
+    CHECK_FILE("/tmp/.pipe3", "user3");
+    CHECK_NO_PIPES(4, 9);
+    CHECK_INT(bios_test_fs_type("/tmp/.pipe2"), 0);
+    CHECK_NOTHING_LEFT();
+}
+
+/* /tmp/.pipe0〜.pipe<last> に、利用者のファイル（中身は番号）を置く */
+static void put_user_pipes(uint8_t last)
+{
+    uint8_t number;
+    for (number = 0; number <= last; number++) {
+        char data = (char)('0' + number);
+        bios_test_fs_put(pipe_file(number), &data, 1);
+    }
+}
+
+static void check_user_pipes(uint8_t last)
+{
+    uint8_t number;
+    for (number = 0; number <= last; number++) {
+        char data = (char)('0' + number);
+        size_t               length = 0;
+        const unsigned char *got = bios_test_fs_get(pipe_file(number), &length);
+        CHECK(got != NULL && length == 1 && got[0] == (unsigned char)data);
+    }
+}
+
+TEST(pipe_uses_the_last_free_names)
+{
+    /* .pipe0〜.pipe7 があれば、4 段の行は .pipe8・.pipe9・.pipe8 を使う */
+    prepare_pipes();
+    put_user_pipes(7);
+    bios_test_type("hello a | cat | cat | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat | cat | cat\r\n"
+                       "hello\r\na\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:012345678/1 cat:0123456789/2 cat:0123456789/2 cat:012345678/1 ");
+    check_user_pipes(7);
+    CHECK_NO_PIPES(8, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_runs_out_of_names)
+{
+    /* 10 個の名前がすべてあれば lrex: pipe: File exists。2 段目で尽きれば、2 段目から実行しない */
+    prepare_pipes();
+    put_user_pipes(8);
+    bios_test_type("hello a | cat | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat | cat\r\n"
+                       "lrex: pipe: File exists\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0123456789/1 ");
+    check_user_pipes(8);
+    CHECK_NO_PIPES(9, 9);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 1);
+    CHECK_NOTHING_LEFT();
+
+    prepare_pipes();
+    put_user_pipes(9);
+    bios_test_type("echo a | cat > /out\rhello\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a | cat > /out\r\n"
+                       "lrex: pipe: File exists\r\n"
+                PROMPT "hello\r\n"
+                       "hello\r\n" PROMPT);
+    CHECK_FILE("/out", ""); /* 出力のファイルは、最初の段の前に開いた */
+    check_user_pipes(9);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 0);
+    CHECK_INT(bios_test_program()->calls, 1); /* 1 段の行は、一時ファイルを使わない */
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_without_a_usable_tmp)
+{
+    /* /tmp が無ければ、作るところで ENOENT。/tmp がファイルなら、名前を選ぶところで ENOTDIR。どの段も実行しない */
+    prepare_bin(APP_BY_NAME);
+    app_log[0] = '\0';
+    bios_test_type("hello | hello\rhello\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello | hello\r\n"
+                       "lrex: pipe: No such file or directory\r\n"
+                PROMPT "hello\r\n"
+                       "hello\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:/0 ");
+    CHECK_NOTHING_LEFT();
+
+    prepare_bin(APP_BY_NAME);
+    app_log[0] = '\0';
+    bios_test_fs_put("/tmp", "", 0);
+    bios_test_type("hello | hello\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello | hello\r\n"
+                       "lrex: pipe: Not a directory\r\n" PROMPT);
+    CHECK_STR(app_log, "");
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_STAT), 1);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_OPEN), 0);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_file_errors_stop_the_line)
+{
+    /* 名前を選ぶ STAT・作る OPEN・読むために開く OPEN の誤り: lrex: pipe: <文>。その段と後の段を実行しない。
+     * 保留の出力も、作った一時ファイルも、FD も残らない */
+    struct {
+        const char *line;
+        int         command;
+        int         skip;
+        const char *log;
+        int         unlinks;
+    } cases[] = {
+        {"hello | cat\r", BIOS_TEST_FS_STAT, 0, "", 0},
+        {"hello | cat\r", BIOS_TEST_FS_OPEN, 0, "", 0},
+        /* OPEN: .pipe0 を作る → /bin/hello → .pipe0 を読む */
+        {"hello | cat\r", BIOS_TEST_FS_OPEN, 2, "hello:0/1 ", 1},
+        /* OPEN: /out → .pipe0 を作る → /bin/hello → .pipe0 を読む */
+        {"hello | cat > /out\r", BIOS_TEST_FS_OPEN, 3, "hello:0/2 ", 1},
+        /* 2 段目で、読む .pipe0 を開いた後に .pipe1 を作れない: 後始末で .pipe0 を閉じてから消す */
+        {"hello | cat | cat > /out\r", BIOS_TEST_FS_OPEN, 4, "hello:0/2 ", 1},
+        /* STAT: .pipe0 → /bin/hello（ローダーが開く前と後の 2 回）→ .pipe0（2 段目。もうある）: 2 段目で名前を選べない */
+        {"hello | cat | cat\r", BIOS_TEST_FS_STAT, 3, "hello:0/1 ", 1},
+    };
+    size_t index;
+    for (index = 0; index < sizeof cases / sizeof cases[0]; index++) {
+        char expected[256];
+        prepare_pipes();
+        bios_test_fs_inject(cases[index].command, cases[index].skip, -EIO);
+        bios_test_type(cases[index].line);
+        CHECK_INT(boot(), BIOS_TEST_WAITING);
+        snprintf(expected, sizeof expected, PROMPT "%.*s\r\nlrex: pipe: I/O error\r\n" PROMPT,
+                 (int)strlen(cases[index].line) - 1, cases[index].line);
+        CHECK_SHELL_TEXT(expected);
+        CHECK_STR(app_log, cases[index].log);
+        CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), cases[index].unlinks);
+        CHECK_NO_PIPES(0, 9);
+        CHECK_NOTHING_LEFT();
+    }
+}
+
+TEST(pipe_file_left_open_by_a_close_error)
+{
+    /* 読み終えた .pipe0 の CLOSE が失敗（HostFS のハンドルが残る）: 消すのは EBUSY で、文を 1 回出して先へ進む。
+     * .pipe0 は忘れ、3 段目の出力は .pipe2 になる。行の終わりにやり直さない（AD-23 の例） */
+    prepare_pipes();
+    /* CLOSE: /bin/hello → .pipe0（書く）→ /bin/cat → .pipe0（読む） */
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 3, -EIO);
+    bios_test_type("hello a | cat | cat | cat\rhello b | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat | cat | cat\r\n"
+                       "lrex: pipe: Resource busy\r\n"
+                       "hello\r\na\r\n"
+                PROMPT "hello b | cat\r\n"
+                       "hello\r\nb\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/1 cat:01/2 cat:012/3 cat:02/2 hello:01/2 cat:01/2 ");
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 4);
+    CHECK_FILE("/tmp/.pipe0", "hello\na\n");
+    CHECK_NO_PIPES(1, 9);
+    CHECK_INT(bios_test_fs_open_handles(), 1);
+    /* .pipe0 は、もう守られていない（アプリの道で開くと HostFS まで届き、残った書き手が無いので開ける） */
+    CHECK_INT(k_app_open("/tmp/.pipe0", O_READ), 3);
+    CHECK_INT(k_close(3), 0);
+    /* reboot の後（起動の RESET がハンドルを閉じる）は、アプリの道（rm と同じ unlink）で消せる（要件 TST-02 の 11） */
+    bios_test_type("reboot\r");
+    CHECK_INT(boot(), BIOS_TEST_REBOOT);
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(k_app_unlink("/tmp/.pipe0"), 0);
+}
+
+TEST(pipe_output_left_open_by_a_close_error)
+{
+    /* 1 段目の出力の .pipe0 の CLOSE が失敗（書き手が残る）: 2 段目は .pipe0 を読むために開けず（EBUSY）、
+     * 行の終わりに消すのも EBUSY。文は 2 回 */
+    prepare_pipes();
+    /* CLOSE: /bin/hello → .pipe0（書く） */
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 1, -EIO);
+    bios_test_type("hello a | cat\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | cat\r\n"
+                       "lrex: pipe: Resource busy\r\n"
+                       "lrex: pipe: Resource busy\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/1 ");
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 1);
+    CHECK_FILE("/tmp/.pipe0", "hello\na\n");
+    CHECK_INT(bios_test_fs_open_handles(), 1);
+    /* reboot の後は、アプリの道で消せる */
+    bios_test_type("reboot\r");
+    CHECK_INT(boot(), BIOS_TEST_REBOOT);
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(k_app_unlink("/tmp/.pipe0"), 0);
+}
+
+TEST(pipe_stages_may_reopen_their_fds)
+{
+    /* 前の段が FD 0〜2 を閉じて開き直しても、次の段の標準入力と、保留の出力は正しい */
+    CHECK_INT(session_pipes("hello a | reopen | cat > /out\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a | reopen | cat > /out\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/2 reopen:01/3 cat:1/2 ");
+    CHECK_FILE("/out2", "hi\n");
+    CHECK_FILE("/out", "");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_with_nine_handles)
+{
+    /* 前の段が FD 2〜7 もファイルで埋めると、HostFS のハンドルは 9 個（FD の 8 個と保留の出力）。終わった後に、
+     * 同じ出力のファイルを書くために開ける（保留のハンドルが漏れていない） */
+    CHECK_INT(session_pipes("hello | fill | cat > /out\recho again > /out\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello | fill | cat > /out\r\n"
+                PROMPT "echo again > /out\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/2 fill:01/3 fill:01/9 cat:1/2 ");
+    CHECK_FILE("/out", "again\n");
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+/* guard_results が expected（6 個）と同じ */
+#define CHECK_GUARD(expected)                                     \
+    do {                                                          \
+        size_t guard_index;                                       \
+        for (guard_index = 0; guard_index < 6; guard_index++) {   \
+            CHECK_INT(guard_results[guard_index], (expected)[guard_index]); \
+        }                                                         \
+    } while (0)
+
+TEST(pipe_files_are_guarded_while_in_use)
+{
+    /* 段のアプリは、使用中の一時ファイル（読むものと書くもの）を、FD 0・1 を閉じた後も、書くために開けず、消せない
+     * （SC-29）。消すのを試した後と、行の終わりの後は守らない。使っていない名前は守らない。
+     * guard は FD 0・1 を閉じているので、作れたときの FD は 0 */
+    static const int16_t middle[] = {-EBUSY, -EBUSY, -EBUSY, -EBUSY, 0, 0};
+    static const int16_t last[] = {0, 0, -EBUSY, -EBUSY, 0, 0};
+    static const int16_t alone[] = {0, 0, 0, 0, 0, 0};
+    int unlinks;
+    CHECK_INT(session_pipes("hello | guard | cat\r"), BIOS_TEST_WAITING);
+    CHECK_GUARD(middle);
+    CHECK_STR(app_log, "hello:0/1 guard:01/2 cat:1/1 ");
+    unlinks = bios_test_fs_calls(BIOS_TEST_FS_UNLINK);
+    CHECK_INT(unlinks, 1 + 2); /* guard の .pipe2 と、シェルの 2 つ（守られた unlink は HostFS に届かない） */
+    CHECK_NO_PIPES(0, 9);
+
+    CHECK_INT(session_pipes("hello | cat | guard\r"), BIOS_TEST_WAITING);
+    CHECK_GUARD(last);
+    CHECK_NO_PIPES(0, 9);
+
+    CHECK_INT(session_pipes("hello | guard | cat\rguard\r"), BIOS_TEST_WAITING);
+    CHECK_GUARD(alone);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_break_between_stages)
+{
+    /* 段の最中（main の return の前）に来た Break: シェルが次の段の前に気づき、^C を 1 回出して受信を捨て、残りの段を
+     * 実行しない。一時ファイルは残らない。後始末の後に届いた受信は残る */
+    prepare_pipes();
+    bios_test_type("brk | cat | hello\rlost");
+    bios_test_type("pwd\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "brk | cat | hello\r\n"
+                       "^C\r\n"
+                PROMPT "pwd\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_STR(app_log, "brk:0/1 ");
+    CHECK_INT(bios_test_cancel_count(), 1);
+    CHECK_INT(bios_test_break_flag(), 0);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+
+    /* 後ろの段が組み込みコマンドでも同じ。保留の出力は、最初の段の前に作られ、閉じられる */
+    prepare_pipes();
+    bios_test_type("brk | echo a > /out\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "brk | echo a > /out\r\n"
+                       "^C\r\n" PROMPT);
+    CHECK_FILE("/out", "");
+    CHECK_INT(bios_test_cancel_count(), 1);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_break_after_the_last_stage)
+{
+    /* 最後の段の後に残った Break は、次の行の入力が扱う（1 段の行と同じ。^C は 1 回） */
+    prepare_pipes();
+    bios_test_type("hello | brk x\r");
+    bios_test_type("pwd\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello | brk x\r\n"
+                       "brk\r\n"
+                       "x\r\n"
+                PROMPT "^C\r\n"
+                PROMPT "pwd\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_INT(bios_test_cancel_count(), 1);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
+TEST(pipe_stage_ended_by_ctrl_c)
+{
+    /* -EINTR で終わった段（^C は、気づいたところが出す。SC-16）: シェルは文を出さず、残りの段を実行しない。
+     * 読み終えた一時ファイルと、書かれた一時ファイルの両方を消す */
+    CHECK_INT(session_pipes("hello | intr | hello x\rintr | cat\rpwd\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello | intr | hello x\r\n"
+                PROMPT "intr | cat\r\n"
+                PROMPT "pwd\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_STR(app_log, "hello:0/1 intr:01/2 intr:0/1 ");
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 3);
+    CHECK_INT(bios_test_cancel_count(), 0);
+    CHECK_NO_PIPES(0, 9);
+    CHECK_NOTHING_LEFT();
+}
+
 /* ---- 出力の道（AD-26）: FD 1・FD 2 を差し替えて、組み込みコマンドを直接呼ぶ ---- */
 
 /* HostFS がある状態で、起動と同じに tty と FD を初期化する（シェルは動かさない）。 */
@@ -1103,7 +1756,7 @@ static int16_t builtin(const char *text)
     if (parse_line(buffer, &parsed) != PARSE_OK || parsed.argc == 0) {
         return 999;
     }
-    return builtin_run(&parsed);
+    return builtin_run(parsed.argc, parsed.argv);
 }
 
 /* FD を閉じて、path を書くために開き直す（空いている最小の番号に入るので、同じ番号になる）。 */
@@ -1319,6 +1972,26 @@ int main(void)
     RUN(redirect_external_commands);
     RUN(redirect_onto_the_program_itself);
     RUN(redirect_failure_after_the_input);
+    RUN(pipe_passes_the_output_to_the_next_stage);
+    RUN(pipe_with_builtins);
+    RUN(pipe_names_alternate_and_later_output_is_shorter);
+    RUN(pipe_with_redirections);
+    RUN(pipe_redirection_errors_name_the_first_or_last_stage);
+    RUN(pipe_refuses_cd_and_reboot);
+    RUN(pipe_stage_errors_do_not_stop_the_line);
+    RUN(pipe_skips_the_names_that_exist);
+    RUN(pipe_uses_the_last_free_names);
+    RUN(pipe_runs_out_of_names);
+    RUN(pipe_without_a_usable_tmp);
+    RUN(pipe_file_errors_stop_the_line);
+    RUN(pipe_file_left_open_by_a_close_error);
+    RUN(pipe_output_left_open_by_a_close_error);
+    RUN(pipe_stages_may_reopen_their_fds);
+    RUN(pipe_with_nine_handles);
+    RUN(pipe_files_are_guarded_while_in_use);
+    RUN(pipe_break_between_stages);
+    RUN(pipe_break_after_the_last_stage);
+    RUN(pipe_stage_ended_by_ctrl_c);
     RUN(builtins_write_to_fd_1);
     RUN(builtin_run_tells_other_names);
     RUN(builtins_write_the_rest_after_short_writes);

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * シェルの行の解析のテスト（shell/parse.c）。docs/architecture.md の 3.2「行の解析」、AD-18。
- * 要件 SH-02（引数・引用符）、SH-03（リダイレクトの書き方）、MEM-05（引数は 16 個まで）、
- * ERR-05（誤りが重なったときに、どれを出すか）。
+ * シェルの行の解析のテスト（shell/parse.c）。docs/architecture.md の 3.2「行の解析」、AD-18、AD-24。
+ * 要件 SH-02（引数・引用符・段の区切り）、SH-03（リダイレクトの書き方）、SH-07（パイプの書き方）、
+ * MEM-05（引数は、すべての段で 16 個まで）、ERR-05（誤りが重なったときに、どれを出すか）。
  */
 #include "../../shell/shell.h"
 #include "test.h"
@@ -47,6 +47,7 @@ TEST(empty_line_has_no_arguments)
 {
     CHECK_INT(parse(""), PARSE_OK);
     CHECK_INT(command.argc, 0);
+    CHECK_INT(command.stages, 1);
     CHECK(command.argv[0] == 0);
     CHECK(command.input == 0);
     CHECK(command.output == 0);
@@ -64,6 +65,8 @@ TEST(words_are_separated_by_spaces_and_tabs)
 {
     CHECK_INT(parse("echo a\tb  \t c"), PARSE_OK);
     CHECK_INT(command.argc, 4);
+    CHECK_INT(command.stages, 1);
+    CHECK_INT(command.stage_start[0], 0);
     CHECK_ARG(0, "echo");
     CHECK_ARG(1, "a");
     CHECK_ARG(2, "b");
@@ -386,6 +389,141 @@ TEST(the_leftmost_error_wins)
     CHECK_INT(parse("cat > a < >> b"), PARSE_MISSING_FILE_NAME);
 }
 
+/* ---- パイプ（要件 SH-02、SH-07。AD-24）---- */
+
+TEST(pipe_splits_stages)
+{
+    /* 段の数と始まり。引数の配列は 1 つで、段の境に NULL を置かない */
+    CHECK_INT(parse("ls -1 / | grep a | wc"), PARSE_OK);
+    CHECK_INT(command.argc, 6);
+    CHECK_INT(command.stages, 3);
+    CHECK_INT(command.stage_start[0], 0);
+    CHECK_INT(command.stage_start[1], 3);
+    CHECK_INT(command.stage_start[2], 5);
+    CHECK_ARG(0, "ls");
+    CHECK_ARG(2, "/");
+    CHECK_ARG(3, "grep");
+    CHECK_ARG(4, "a");
+    CHECK_ARG(5, "wc");
+    CHECK(command.argv[6] == 0);
+    CHECK(command.input == 0);
+    CHECK(command.output == 0);
+}
+
+TEST(pipe_cuts_words_without_blanks)
+{
+    CHECK_INT(parse("ls|cat"), PARSE_OK);
+    CHECK_INT(command.stages, 2);
+    CHECK_ARG(0, "ls");
+    CHECK_ARG(1, "cat");
+    CHECK_INT(parse("echo a|b|c"), PARSE_OK);
+    CHECK_INT(command.stages, 3);
+    CHECK_INT(command.argc, 4);
+    CHECK_INT(command.stage_start[1], 2);
+    CHECK_INT(command.stage_start[2], 3);
+    CHECK_ARG(1, "a");
+    CHECK_ARG(2, "b");
+    CHECK_ARG(3, "c");
+}
+
+TEST(pipe_inside_quotes_is_a_plain_character)
+{
+    CHECK_INT(parse("echo \"a | b\" 'c|d' e\"|\"f"), PARSE_OK);
+    CHECK_INT(command.stages, 1);
+    CHECK_INT(command.argc, 4);
+    CHECK_ARG(1, "a | b");
+    CHECK_ARG(2, "c|d");
+    CHECK_ARG(3, "e|f");
+}
+
+TEST(pipe_with_redirections_at_the_ends)
+{
+    /* < は最初の段、>・>> は最後の段に書ける（SH-07） */
+    CHECK_INT(parse("cat < in | sort | cat >> out"), PARSE_OK);
+    CHECK_INT(command.stages, 3);
+    CHECK_INT(command.argc, 3);
+    CHECK_NAME(command.input, "in");
+    CHECK_NAME(command.output, "out");
+    CHECK_INT(command.append, 1);
+    CHECK_INT(parse("< in cat|> out cat"), PARSE_OK);
+    CHECK_INT(command.stages, 2);
+    CHECK_INT(command.stage_start[1], 1);
+    CHECK_NAME(command.input, "in");
+    CHECK_NAME(command.output, "out");
+}
+
+TEST(sixteen_stages)
+{
+    /* 16 段（引数は合わせて 16 個）は通る。17 段目は、引数か、コマンドの無さで誤り */
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p"), PARSE_OK);
+    CHECK_INT(command.stages, 16);
+    CHECK_INT(command.argc, 16);
+    CHECK_INT(command.stage_start[15], 15);
+    CHECK_ARG(15, "p");
+    CHECK(command.argv[16] == 0);
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q"), PARSE_TOO_MANY_ARGUMENTS);
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p||"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p| < f"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p| > f"), PARSE_MISSING_COMMAND);
+}
+
+TEST(seventeen_arguments_over_all_stages)
+{
+    /* 引数の上限は、すべての段の合計（MEM-05）。17 個目の始めで誤り */
+    CHECK_INT(parse("echo 1 2 3 4 5 6 | cat 8 9 a b c d e f"), PARSE_OK);
+    CHECK_INT(command.argc, 16);
+    CHECK_INT(command.stage_start[1], 7);
+    CHECK_INT(parse("echo 1 2 3 4 5 6 | cat 8 9 a b c d e f g"), PARSE_TOO_MANY_ARGUMENTS);
+    CHECK_INT(parse("echo 1 2 3 4 5 6 | cat 8 9 a b c d e f | x"), PARSE_TOO_MANY_ARGUMENTS);
+}
+
+TEST(pipe_counts_as_a_redirection)
+{
+    /* | は、前の段の出力と、次の段の入力のリダイレクト（AD-24） */
+    CHECK_INT(parse("a | b < f"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a > f | b"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a >> f | b"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a | b | c < f"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a | b > f | c"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a < f | b"), PARSE_OK);
+    CHECK_INT(parse("a | b > f"), PARSE_OK);
+    CHECK_INT(parse("a | b >> f"), PARSE_OK);
+    CHECK_INT(parse("a|<f b"), PARSE_TOO_MANY_REDIRECTIONS);
+}
+
+TEST(stage_without_a_command)
+{
+    /* コマンドの無い段は、その段の終わり（| か行の終わり）で missing command */
+    CHECK_INT(parse("| b"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("|"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a || b"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a |"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a | "), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a | | b"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("< f | b"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a | > f"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a | '' "), PARSE_OK); /* 空の名前のコマンドは、行の誤りではない */
+    CHECK_INT(command.stages, 2);
+}
+
+TEST(pipe_errors_at_the_same_position)
+{
+    /* 名前の無さ → コマンドの無さ → リダイレクトの重複の順（AD-18、AD-24） */
+    CHECK_INT(parse("cat > | b"), PARSE_MISSING_FILE_NAME);
+    CHECK_INT(parse("cat < | b"), PARSE_MISSING_FILE_NAME);
+    CHECK_INT(parse("cat >|b"), PARSE_MISSING_FILE_NAME);
+    CHECK_INT(parse("> f | b"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse(">> f || b"), PARSE_MISSING_COMMAND);
+    /* 左から読んで最初のもの */
+    CHECK_INT(parse("a | b < f \"x"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("a \"| b"), PARSE_UNTERMINATED_QUOTE);
+    CHECK_INT(parse("a > f | \"x"), PARSE_TOO_MANY_REDIRECTIONS);
+    CHECK_INT(parse("| \"x"), PARSE_MISSING_COMMAND);
+    CHECK_INT(parse("a | b \"x"), PARSE_UNTERMINATED_QUOTE);
+    CHECK_INT(parse("a | b >"), PARSE_MISSING_FILE_NAME);
+}
+
 /* ---- 文（AD-18 の表）---- */
 
 TEST(error_texts)
@@ -430,6 +568,15 @@ int main(void)
     RUN(missing_file_name);
     RUN(missing_command);
     RUN(the_leftmost_error_wins);
+    RUN(pipe_splits_stages);
+    RUN(pipe_cuts_words_without_blanks);
+    RUN(pipe_inside_quotes_is_a_plain_character);
+    RUN(pipe_with_redirections_at_the_ends);
+    RUN(sixteen_stages);
+    RUN(seventeen_arguments_over_all_stages);
+    RUN(pipe_counts_as_a_redirection);
+    RUN(stage_without_a_command);
+    RUN(pipe_errors_at_the_same_position);
     RUN(error_texts);
     return test_finish("test_parse");
 }

@@ -5,9 +5,10 @@
  * レジスタ・スタック・番地の並びは、Z80 の実行テスト（tests/z80/syscall.test.ts）が確かめる。
  *
  * docs/syscall.md の 1.3（検査の順、SC-02）、1.4（番地の検査、SC-04）、3 章（各表の「番地」の行）、3.1（SC-05）、
- * 3.12（SC-08）、6 章（SC-16）、SC-01、10 章の「番号」「検査の順」「番地」「終了コード」「Ctrl-C」。
+ * 3.12（SC-08）、6 章（SC-16）、SC-01、SC-29（パイプの一時ファイルを守る）、10 章の「番号」「検査の順」「番地」
+ * 「終了コード」「Ctrl-C」。
  * docs/abi-z80.md の AB-03（引数をすべて読んでから始める）。docs/architecture.md の 3.4、AD-27。
- * 要件 SYS-01〜SYS-04、SYS-08、EXE-05、CON-05、ERR-05、MEM-06、TST-01。
+ * 要件 SYS-01〜SYS-04、SYS-08、EXE-05、CON-05、ERR-05、MEM-06、SH-07、TST-01。
  */
 #include <lrexos/bios.h>
 #include <lrexos/errno.h>
@@ -569,6 +570,186 @@ TEST(break_while_reading)
     CHECK_OUTPUT("x\r\n");
 }
 
+/* ---- パイプの一時ファイルを、アプリから守る（SC-29。要件 SH-07、AD-23）---- */
+
+/* path の中身が expected（長さは strlen）なら 1 */
+static int file_is(const char *path, const char *expected)
+{
+    size_t               length = 0;
+    const unsigned char *data = bios_test_fs_get(path, &length);
+    return data != NULL && length == strlen(expected) && memcmp(data, expected, length) == 0;
+}
+
+/* /tmp に .pipe0（"abc"）・.pipe1（空）・.pipe2（"u"）を置き、0 と 1 に印を立てる */
+static void prepare_marks(void)
+{
+    start();
+    bios_test_fs_mkdir("/tmp");
+    bios_test_fs_put("/tmp/.pipe0", "abc", 3);
+    bios_test_fs_put("/tmp/.pipe1", "", 0);
+    bios_test_fs_put("/tmp/.pipe2", "u", 1);
+    k_pipe_mark(0);
+    k_pipe_mark(1);
+}
+
+/* 印をすべて消す（印は変数の領域にあり、ホストのテストでは、テストの間で 0 に戻らない） */
+static void clear_marks(void)
+{
+    uint8_t number;
+    for (number = 0; number < K_PIPE_COUNT; number++) {
+        k_pipe_unmark(number);
+    }
+}
+
+TEST(pipe_files_are_guarded_from_apps)
+{
+    /* 印の立ったパスへの O_WRITE の open と unlink は EBUSY で、HostFS に何も送らない。中身も名前も変わらない */
+    static const uint16_t writes[] = {
+        O_WRITE, O_WRITE | O_TRUNC, O_WRITE | O_APPEND, O_READ | O_WRITE, O_WRITE | O_CREATE,
+        O_WRITE | O_CREATE | O_TRUNC,
+    };
+    static const char *const names[] = {
+        "/tmp/.pipe0", "/tmp//.pipe0", "/tmp/./.pipe1", "/home/../tmp/.pipe0", "//tmp/.pipe1",
+    };
+    size_t name;
+    size_t flags;
+    int    calls;
+    prepare_marks();
+    calls = bios_test_fs_total_calls();
+    for (name = 0; name < sizeof names / sizeof names[0]; name++) {
+        poke_text(TEXT, names[name]);
+        for (flags = 0; flags < sizeof writes / sizeof writes[0]; flags++) {
+            CHECK_INT(sys(LRX_SYS_OPEN, TEXT, writes[flags], 0), -EBUSY);
+        }
+        CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -EBUSY);
+    }
+    /* 相対パス（カレントディレクトリが /tmp） */
+    strcpy(path_cwd, "/tmp");
+    poke_text(TEXT, "./.pipe0");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_TRUNC, 0), -EBUSY);
+    poke_text(TEXT, ".pipe1");
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -EBUSY);
+    strcpy(path_cwd, "/");
+    CHECK_INT(bios_test_fs_total_calls(), calls);
+    CHECK(file_is("/tmp/.pipe0", "abc"));
+    CHECK(file_is("/tmp/.pipe1", ""));
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    clear_marks();
+}
+
+TEST(pipe_files_can_be_read)
+{
+    /* 読むだけの open は、SC-29 では断らない（HostFS の OPEN に進み、要件 FS-09 に従う） */
+    uint8_t buf[4];
+    prepare_marks();
+    poke_text(TEXT, "/tmp/.pipe0");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 3);
+    CHECK_INT(k_read(3, buf, sizeof buf), 3);
+    CHECK_BYTES(buf, 3, "abc");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 4);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_OPEN), 2);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 4, 0, 0), 0);
+    /* 書き手がいる間は、ほかのファイルと同じ EBUSY（FS-09。シェルの k_open で書き手を作る） */
+    CHECK_INT(k_open("/tmp/.pipe1", O_WRITE), 3);
+    poke_text(TEXT, "/tmp/.pipe1");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), -EBUSY);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_OPEN), 4);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 3);
+    CHECK_INT(k_close(3), 0);
+    clear_marks();
+}
+
+TEST(only_marked_names_are_guarded)
+{
+    /* 印の無い番号と、K_PIPE_PREFIX と 1 文字の番号に当たらない名前は、ほかのファイルと同じ */
+    static const char *const others[] = {
+        "/tmp/.pipe", "/tmp/.pipe00", "/tmp/.pipe0x", "/tmp/.pipe:", "/tmp/.Pipe0", "/tmp/pipe0", "/.pipe0",
+        "/tmp/.pipe0.txt",
+    };
+    size_t index;
+    prepare_marks();
+    poke_text(TEXT, "/tmp/.pipe2");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_TRUNC, 0), 3);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+    CHECK(file_is("/tmp/.pipe2", ""));
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), 0);
+    CHECK_INT(bios_test_fs_type("/tmp/.pipe2"), 0);
+    for (index = 0; index < sizeof others / sizeof others[0]; index++) {
+        poke_text(TEXT, others[index]);
+        CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), 3);
+        CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+        CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), 0);
+    }
+    /* 印のあるファイルの下の名前は、HostFS の答え（.pipe1 はファイル） */
+    poke_text(TEXT, "/tmp/.pipe1/x");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), -ENOTDIR);
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -ENOTDIR);
+    /* 印を消せば、同じ名前を書けて、消せる */
+    k_pipe_unmark(0);
+    poke_text(TEXT, "/tmp/.pipe0");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_APPEND, 0), 3);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), 0);
+    poke_text(TEXT, "/tmp/.pipe1");
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -EBUSY); /* 1 の印は残っている */
+    /* 印を立て直せば、また守る（ファイルが無くても EBUSY。HostFS に送らない） */
+    k_pipe_mark(0);
+    poke_text(TEXT, "/tmp/.pipe0");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), -EBUSY);
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -EBUSY);
+    CHECK_INT(bios_test_fs_type("/tmp/.pipe0"), 0);
+    k_pipe_mark(9);
+    poke_text(TEXT, "/tmp/.pipe9");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), -EBUSY);
+    clear_marks();
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), 3);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+}
+
+TEST(kernel_calls_are_not_guarded)
+{
+    /* シェル・組み込みコマンド・ローダーが呼ぶ k_open・k_unlink は、SC-29 に当たらない（9 章） */
+    prepare_marks();
+    CHECK_INT(k_open("/tmp/.pipe0", O_WRITE | O_TRUNC), 3);
+    CHECK_INT(k_close(3), 0);
+    CHECK(file_is("/tmp/.pipe0", ""));
+    CHECK_INT(k_unlink("/tmp/.pipe1"), 0);
+    CHECK_INT(bios_test_fs_type("/tmp/.pipe1"), 0);
+    CHECK_INT(k_open("/tmp/.pipe1", O_WRITE | O_CREATE), 3);
+    CHECK_INT(k_close(3), 0);
+    clear_marks();
+}
+
+TEST(pipe_guard_comes_after_the_earlier_rows)
+{
+    /* 3.2 の表の順: フラグの誤り（EINVAL）と FD の空き（EMFILE）は、SC-29 の行より先。パスの誤りも先 */
+    uint16_t fd;
+    char     long_name[130];
+    prepare_marks();
+    poke_text(TEXT, "/tmp/.pipe0");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, 0xFF, 0), -EINVAL);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ | O_TRUNC, 0), -EINVAL);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, 0, 0), -EINVAL);
+    for (fd = 3; fd < LRX_FD_MAX; fd++) {
+        CHECK_INT(k_open("/dev/null", O_READ), (int16_t)fd);
+    }
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE, 0), -EMFILE);
+    for (fd = 3; fd < LRX_FD_MAX; fd++) {
+        CHECK_INT(k_close(fd), 0);
+    }
+    memset(long_name, 'a', sizeof long_name - 1);
+    memcpy(long_name, "/tmp/.pipe0/", 12);
+    long_name[sizeof long_name - 1] = '\0';
+    poke_text(TEXT, long_name);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE, 0), -ENAMETOOLONG);
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -ENAMETOOLONG);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_OPEN), 0);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 0);
+    clear_marks();
+}
+
 int main(void)
 {
     RUN(numbers);
@@ -585,5 +766,10 @@ int main(void)
     RUN(break_at_the_entry);
     RUN(break_discards_input);
     RUN(break_while_reading);
+    RUN(pipe_files_are_guarded_from_apps);
+    RUN(pipe_files_can_be_read);
+    RUN(only_marked_names_are_guarded);
+    RUN(kernel_calls_are_not_guarded);
+    RUN(pipe_guard_comes_after_the_earlier_rows);
     return test_finish("test_syscall");
 }

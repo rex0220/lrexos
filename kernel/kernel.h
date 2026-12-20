@@ -110,6 +110,12 @@ int16_t k_mkdir(const char *path);
 int16_t k_opendir(const char *path);
 int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent);
 int16_t k_closedir(uint16_t fd);
+/*
+ * アプリのシステムコールの open と unlink（syscall_dispatch だけが呼ぶ）。k_open・k_unlink と同じ表を、`/dev` の行の
+ * 後に、パイプの一時ファイルを守る行（SC-29。印の立った一時ファイルへの書く open と unlink は -EBUSY）を足して検査する。
+ */
+int16_t k_app_open(const char *path, uint16_t flags);
+int16_t k_app_unlink(const char *path);
 
 /*
  * コマンドの前後（docs/architecture.md の AD-06。要件 EXE-06）。シェルは、どのコマンドの前にも k_fd_save を、
@@ -137,6 +143,17 @@ typedef struct {
 int16_t k_fd_take(uint16_t fd, k_fd_entry_t *entry);
 /* entry を fd（0〜7）に置き、entry を空にする。fd の今の中身は閉じない。entry が空なら何もしない。 */
 void    k_fd_put(uint16_t fd, k_fd_entry_t *entry);
+/* entry を、FD の表を通さずに閉じて空にする（保留の出力）。空なら何もしない。閉じるときのエラーは捨てる。 */
+void    k_fd_drop(k_fd_entry_t *entry);
+
+/*
+ * パイプの一時ファイル（docs/architecture.md の AD-23、docs/syscall.md の SC-29）。名前は K_PIPE_PREFIX と、
+ * 番号（0〜K_PIPE_COUNT - 1）の 1 文字。シェルが、作った時に印を立て、消すのを試した時に消す。
+ */
+#define K_PIPE_PREFIX "/tmp/.pipe"
+#define K_PIPE_COUNT  10u
+void    k_pipe_mark(uint8_t number);
+void    k_pipe_unmark(uint8_t number);
 
 /* ---- アプリの領域と、CPU に固有の入口（docs/architecture.md の AD-27、docs/abi-z80.md の 6 章）---- */
 #define K_APP_START 0x0100u /* アプリの領域の始まり（ABI v1。要件 MEM-01） */

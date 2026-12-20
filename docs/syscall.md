@@ -1,6 +1,6 @@
 # システムコールと最小 C ライブラリの仕様
 
-版 0.20（Phase 4 Step 1: リダイレクトのための FD の項目を移す API）　2026-12-20
+版 0.21（Phase 4 Step 2: パイプの一時ファイルの保護の実装）　2026-12-20
 
 ## 0. この文書について
 
@@ -217,7 +217,7 @@
   - アプリの `open` で `O_WRITE` があるときと、アプリの `unlink`（3.7）は、解決したパス（1.5 の結果の絶対パス。バイトで比べる）が覚えたものと同じなら、EBUSY を返し、HostFS に何も送らない。`./.pipe0`・`/tmp//.pipe0` のような書き方でも当たる。
   - 読むだけの `open` は、SC-29 では断らず、HostFS の OPEN に進む（中身は変わらない）。ほかのファイルと同じく要件 FS-09 に従うので、書き手がいる間（前の段が FD 1 で書いている最中の一時ファイル）は EBUSY になり、書き手がいなければ、FD とハンドルの範囲で開ける。
   - アプリが FD 0・1 を閉じても、守るのをやめない（閉じた後に、消したり作り直したりできない）。
-  - 当たるのは、アプリのシステムコールだけである。シェル・組み込みコマンド・ローダーが直接呼ぶ `k_open`・`k_unlink` は当たらない（9 章）。分け方（アプリの実行中かを見るか、引数で分けるか）は、実装で決める。
+  - 当たるのは、アプリのシステムコールだけである。シェル・組み込みコマンド・ローダーが直接呼ぶ `k_open`・`k_unlink` は当たらない（9 章）。分け方は、呼ぶ関数で分ける形にした（Phase 4 Step 2。`syscall_dispatch` は、SC-29 の行を含む `k_app_open`・`k_app_unlink` を呼ぶ。`architecture.md` AD-23 の「実装」）。
   - ホストからのアップロード（CPU の停止中。要件 HIS-05）は、守らない（要件 SH-07。HostFS と Z80-Lens は変えない）。
 
 ### 3.3 `close`（3）
@@ -728,7 +728,7 @@ lrex:/home$ hexdump hello.txt
 - 形（宣言は `kernel/kernel.h`）: FD とフラグは `uint16_t`、長さは `uint16_t`、戻り値は `int16_t`（1.1 と同じ）。FD を符号なしの 16 ビットで受けるので、システムコールの層は `a0` をそのまま渡せ、SC-03 の「8 以上」も同じに判定する。結果の構造体は 2.3 の型（`lrx_stat_t`・`lrx_dirent_t`）で受け、写さずにそのまま BIOS に渡す（`bios.md` BD-09。BIOS の構造体は同じ型）。
 - Phase 2 で、10 個を `kernel/fd.c` に実装した（`/dev` の範囲は `architecture.md` の 10 章）。
 - シェルは、コマンドの前に FD 0〜2 を控える `k_fd_save` と、後の後始末の `command_cleanup` も使う（アプリからは使えない。`architecture.md` AD-06。Phase 3 Step 2 から）。外部コマンドは `program_run`（`executable-format.md` 4 章）で動かす。
-- リダイレクトとパイプでは、シェルは、FD の項目を表から取り出して指定の FD に置く、カーネルの内部の API（`k_fd_take`・`k_fd_put`。Phase 4 Step 1 から）も使う（アプリからは使えない。`architecture.md` AD-23、AD-31）。守る一時ファイルのパスを覚えさせる・忘れさせる API（SC-29）も、同じくシェルだけが使う。
+- リダイレクトとパイプでは、シェルは、FD の項目を表から取り出して指定の FD に置く、カーネルの内部の API（`k_fd_take`・`k_fd_put`。Phase 4 Step 1 から）も使う（アプリからは使えない。`architecture.md` AD-23、AD-31）。守る一時ファイルのパスを覚えさせる・忘れさせる API（`k_pipe_mark`・`k_pipe_unmark`。SC-29）と、保留の出力を閉じる `k_fd_drop` も、同じくシェルだけが使う（Phase 4 Step 2 から）。システムコールの層の `open`・`unlink` は、SC-29 の行を含む `k_app_open`・`k_app_unlink` を呼ぶ。
 - シェルの Break の扱いは、行の入力（`tty_read_line`）と、パイプの段と段の間が持つ（`architecture.md` 3.6、AD-23）。
 
 ## 10. テストの観点
@@ -831,3 +831,4 @@ lrex:/home$ hexdump hello.txt
 | 0.18 | 2026-12-20 | Phase 3 Step 4 で、`ls` の流れと途中のエラー（SC-32）、Phase 3 の `ls` に `-1` が無いこと、`cat` の読むバッファの大きさ（8 章）を書いた。システムコールの動きは変えていない |
 | 0.19 | 2026-12-20 | Phase 3 のコードレビュー（`architecture.md` の付録 B.22）で、使わない引数は、OS が読むが、検査せず使わないことに書き直した（1.1。L1-m01。実装に合わせた）。libc の C が 32,767 を超えうるポインタの差を取らないことと、`strlen` が長さを `size_t` で数えることを書いた（7.4。L3-m01）。システムコールの動きは変えていない |
 | 0.20 | 2026-12-20 | Phase 4 Step 1 で、シェルだけが使う FD の項目を移す API の名前（`k_fd_take`・`k_fd_put`）を 9 章に書いた（中身は `architecture.md` AD-31）。システムコールの動きは変えていない |
+| 0.21 | 2026-12-20 | Phase 4 Step 2 で、SC-29 の分け方を「呼ぶ関数で分ける」（`k_app_open`・`k_app_unlink`）に決め、シェルだけが使う API の名前（`k_pipe_mark`・`k_pipe_unmark`・`k_fd_drop`）を 9 章に書いた（中身は `architecture.md` AD-23 の「実装」）。システムコールの動きは変えていない |

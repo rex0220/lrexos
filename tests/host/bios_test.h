@@ -29,6 +29,11 @@ void bios_test_type(const char *text);
 void bios_test_break(int with_character);
 /* 文字の並びと Break が、同時に届く（先に打った文字が、読まれないうちに Ctrl-C）。 */
 void bios_test_input_with_break(const char *bytes, size_t length);
+/*
+ * Break のフラグを、今すぐ立てる（受信と、まだ届けていないかたまりは、そのまま）。アプリの代わりの関数の中から、
+ * 段の最中の Ctrl-C を起こすのに使う（パイプの段と段の間。docs/architecture.md の AD-23）。
+ */
+void bios_test_break_now(void);
 
 /* OS がコンソールへ出したバイト（そのまま）と、その長さ。 */
 const unsigned char *bios_test_output(void);

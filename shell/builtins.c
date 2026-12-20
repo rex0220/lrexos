@@ -18,21 +18,24 @@ static const char help_text[] =
     "  echo [arg...]   print the arguments\n"
     "  reboot          restart the OS\n"
     "External commands (in /bin):\n"
-    "  ls [path]   cat [file...]   hello [arg...]\n";
+    "  ls [path]   cat [file...]   hello [arg...]\n"
+    "Redirection and pipes:\n"
+    "  command < file   command > file   command >> file\n"
+    "  command | command\n";
 
 /*
  * カレントディレクトリを変える。引数が無ければ /（要件 CMD-01）。
  * k_stat が path_buf に解決したパスを、ディレクトリと確かめてから写す（AD-25）。誤りなら変えない。
  */
-static int16_t cd(const shell_command_t *command)
+static int16_t cd(uint8_t argc, char *const argv[])
 {
     lrx_stat_t  st;
     uint8_t     index = 0;
     const char *path = "/";
     int16_t     status;
 
-    if (command->argc > 1) {
-        path = command->argv[1];
+    if (argc > 1) {
+        path = argv[1];
     }
     status = k_stat(path, &st);
     if (status < 0) {
@@ -58,18 +61,18 @@ static int16_t pwd(void)
 }
 
 /* 引数を 1 つの空白でつなぎ、改行を付けて出す。オプションは無い。最初の誤りで止める。 */
-static int16_t echo(const shell_command_t *command)
+static int16_t echo(uint8_t argc, char *const argv[])
 {
     uint8_t index;
     int16_t status;
-    for (index = 1; index < command->argc; index++) {
+    for (index = 1; index < argc; index++) {
         if (index > 1) {
             status = shell_write(1, " ");
             if (status < 0) {
                 return status;
             }
         }
-        status = shell_write(1, command->argv[index]);
+        status = shell_write(1, argv[index]);
         if (status < 0) {
             return status;
         }
@@ -77,22 +80,22 @@ static int16_t echo(const shell_command_t *command)
     return shell_write(1, "\n");
 }
 
-int16_t builtin_run(const shell_command_t *command)
+int16_t builtin_run(uint8_t argc, char *const argv[])
 {
-    const char *name = command->argv[0];
+    const char *name = argv[0];
 
     /* 使わない引数は無視する（要件 CMD-01） */
     if (k_streq(name, "help")) {
         return shell_write(1, help_text);
     }
     if (k_streq(name, "cd")) {
-        return cd(command);
+        return cd(argc, argv);
     }
     if (k_streq(name, "pwd")) {
         return pwd();
     }
     if (k_streq(name, "echo")) {
-        return echo(command);
+        return echo(argc, argv);
     }
     if (k_streq(name, "reboot")) {
         kernel_reboot(); /* 戻らない */

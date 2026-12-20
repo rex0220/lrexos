@@ -11,13 +11,19 @@
 
 /* ---- 行の解析（shell/parse.c。docs/architecture.md の AD-18）---- */
 
-/* 解析した 1 行。文字列は、どれも元の行の中を指す。 */
+/*
+ * 解析した 1 行。文字列は、どれも元の行の中を指す。
+ * 引数の配列は、すべての段で 1 つ（段の境に NULL を置かない。AD-24）。段 i の引数は、argv[stage_start[i]] から、
+ * 次の段の始まり（最後の段は argc）の前まで。
+ */
 typedef struct {
-    uint8_t argc;                 /* 引数の数（コマンド名を含む。0 は空の行） */
-    char   *argv[K_ARG_MAX + 1];  /* argv[argc] は NULL */
-    char   *input;                /* `<` の名前。無ければ NULL */
-    char   *output;               /* `>`・`>>` の名前。無ければ NULL */
-    uint8_t append;               /* `>>` なら 1 */
+    uint8_t argc;                        /* 引数の数（すべての段の合計。0 は空の行） */
+    char   *argv[K_ARG_MAX + 1];         /* argv[argc] は NULL */
+    char   *input;                       /* `<` の名前（最初の段）。無ければ NULL */
+    char   *output;                      /* `>`・`>>` の名前（最後の段）。無ければ NULL */
+    uint8_t append;                      /* `>>` なら 1 */
+    uint8_t stages;                      /* 段の数（1 以上。空の行も 1） */
+    uint8_t stage_start[K_ARG_MAX + 1];  /* 各段の始まり。16 段の後の `|` も、誤りを出すまで書ける大きさ */
 } shell_command_t;
 
 /* 行の誤り（エラー番号ではない） */
@@ -41,10 +47,10 @@ const char *parse_error_text(uint8_t error);
 /* builtin_run の、組み込みコマンドでないときの値（0 と負のエラー番号と重ならない） */
 #define BUILTIN_NONE 1
 /*
- * 最初の引数が組み込みコマンドなら、実行して、0（成功）か負のエラー番号を返す（文は出さない）。
- * 違えば、何もせずに BUILTIN_NONE を返す。
+ * argv[0] が組み込みコマンドなら、argc 個の引数で実行して、0（成功）か負のエラー番号を返す（文は出さない）。
+ * 違えば、何もせずに BUILTIN_NONE を返す。argv[argc] が NULL とは限らない（パイプの段。AD-24）。
  */
-int16_t builtin_run(const shell_command_t *command);
+int16_t builtin_run(uint8_t argc, char *const argv[]);
 
 /* ---- 出力と入力の繰り返し（shell/shell.c。docs/architecture.md の AD-26）---- */
 

@@ -7,8 +7,10 @@
  *   `/dev` とその中はデバイス表（device.c）が答え、`/` の stat はここで答え、ほかは HostFS（bios_fs_*）に渡す。
  * - stat と readdir の結果の場所は、写さずにそのまま BIOS に渡す（docs/bios.md の BD-09）。
  * - FD の誤りは、すべて EBADF（SC-03）。close と closedir は、FD の検査を通ったら必ず FD を空ける（SC-17）。
- * - コマンドの前後の FD の控えと後始末（docs/architecture.md の AD-06）と、リダイレクトのために FD の項目を移す
- *   API（AD-31）も、FD の表を直接見るので、ここに置く。
+ * - コマンドの前後の FD の控えと後始末（docs/architecture.md の AD-06）と、リダイレクトとパイプのために FD の項目を
+ *   移す API（AD-31、AD-23）も、FD の表を直接見るので、ここに置く。
+ * - パイプの一時ファイルの保護（SC-29）: シェルが立てた番号の印に当たるパスへの、アプリの書くための open と
+ *   unlink を EBUSY にする。当たるのは k_app_open・k_app_unlink（システムコールの層が呼ぶ）だけ。
  */
 #include <stddef.h>
 
@@ -36,7 +38,8 @@
 typedef k_fd_entry_t fd_entry_t;
 
 static fd_entry_t fds[LRX_FD_MAX];
-static fd_entry_t saved[3]; /* コマンドの前の FD 0〜2（AD-06） */
+static fd_entry_t saved[3];   /* コマンドの前の FD 0〜2（AD-06） */
+static uint16_t   pipe_marks; /* 守る一時ファイルの番号の印（ビット 0〜9。SC-29）。起動のたびに 0 */
 
 static void fd_set(uint8_t fd, uint8_t kind, uint8_t mode, uint8_t value)
 {
@@ -84,15 +87,10 @@ static fd_entry_t *fd_get(uint16_t fd, uint8_t kinds, uint8_t need)
     return entry;
 }
 
-/* close と closedir: FD の検査を通ったら、下の層の結果によらず FD を空ける（SC-17）。 */
-static int16_t fd_release(uint16_t fd, uint8_t kinds)
+/* 項目を閉じる: 先に空きにしてから、下の層を閉じる（下の層の結果によらず空く。SC-17）。 */
+static int16_t entry_close(fd_entry_t *entry)
 {
-    fd_entry_t *entry = fd_get(fd, kinds, 0);
-    uint8_t     kind;
-    if (entry == NULL) {
-        return -EBADF;
-    }
-    kind = entry->kind;
+    uint8_t kind = entry->kind;
     entry->kind = FD_FREE;
     if (kind == FD_FILE) {
         return bios_fs_close(entry->value);
@@ -100,7 +98,17 @@ static int16_t fd_release(uint16_t fd, uint8_t kinds)
     if (kind == FD_DIR) {
         return bios_fs_closedir(entry->value);
     }
-    return 0; /* tty・/dev/null・/dev の一覧（/dev/led の確定は Phase 4） */
+    return 0; /* tty・/dev/null・/dev の一覧と、空の項目（/dev/led の確定は Phase 4） */
+}
+
+/* close と closedir: FD の検査を通ったら、下の層の結果によらず FD を空ける（SC-17）。 */
+static int16_t fd_release(uint16_t fd, uint8_t kinds)
+{
+    fd_entry_t *entry = fd_get(fd, kinds, 0);
+    if (entry == NULL) {
+        return -EBADF;
+    }
+    return entry_close(entry);
 }
 
 /* read と write（3.4・3.5 の表の順）。need は O_READ か O_WRITE。 */
@@ -132,7 +140,24 @@ static int16_t path_check(uint8_t op, const char *path)
     return dev_path(op);
 }
 
-int16_t k_open(const char *path, uint16_t flags)
+/* path_buf が、印の立った一時ファイル（K_PIPE_PREFIX と番号 1 文字）なら 1（SC-29。バイトで比べる） */
+static uint8_t pipe_guarded(void)
+{
+    static const char prefix[] = K_PIPE_PREFIX;
+    uint8_t           index;
+    uint8_t           number;
+
+    for (index = 0; index < sizeof prefix - 1; index++) {
+        if (path_buf[index] != prefix[index]) {
+            return 0;
+        }
+    }
+    number = (uint8_t)(path_buf[index] - '0');
+    return number < K_PIPE_COUNT && path_buf[index + 1] == 0 && ((pipe_marks >> number) & 1u) != 0;
+}
+
+/* open（3.2 の表の順）。guard なら、`/dev` の行の後に SC-29 の行を検査する（アプリのシステムコール）。 */
+static int16_t open_path(const char *path, uint16_t flags, uint8_t guard)
 {
     int16_t result;
     int16_t fd;
@@ -161,6 +186,9 @@ int16_t k_open(const char *path, uint16_t flags)
         }
         kind = FD_DEVICE;
     } else {
+        if (guard && (flags & O_WRITE) != 0 && pipe_guarded()) {
+            return -EBUSY; /* HostFS に何も送らない（SC-29） */
+        }
         result = bios_fs_open(path_buf, (uint8_t)flags);
         if (result < 0) {
             return result;
@@ -169,6 +197,16 @@ int16_t k_open(const char *path, uint16_t flags)
     }
     fd_set((uint8_t)fd, kind, (uint8_t)(flags & RW), (uint8_t)result);
     return fd;
+}
+
+int16_t k_open(const char *path, uint16_t flags)
+{
+    return open_path(path, flags, 0);
+}
+
+int16_t k_app_open(const char *path, uint16_t flags)
+{
+    return open_path(path, flags, 1);
 }
 
 int16_t k_close(uint16_t fd)
@@ -203,14 +241,30 @@ int16_t k_stat(const char *path, lrx_stat_t *st)
     return 0;
 }
 
-/* unlink と mkdir: `/dev` の中は、4.1 の表のとおりにどれもエラー（DEV_PATH_* を返すますが無い）。 */
-int16_t k_unlink(const char *path)
+/*
+ * unlink（3.7 の表の順）と mkdir: `/dev` の中は、4.1 の表のとおりにどれもエラー（DEV_PATH_* を返すますが無い）。
+ * guard なら、`/dev` の行の後に SC-29 の行を検査する（アプリのシステムコール）。
+ */
+static int16_t unlink_path(const char *path, uint8_t guard)
 {
     int16_t result = path_check(DEV_OP_UNLINK, path);
     if (result != 0) {
         return result;
     }
+    if (guard && pipe_guarded()) {
+        return -EBUSY; /* HostFS に何も送らない（SC-29） */
+    }
     return bios_fs_unlink(path_buf);
+}
+
+int16_t k_unlink(const char *path)
+{
+    return unlink_path(path, 0);
+}
+
+int16_t k_app_unlink(const char *path)
+{
+    return unlink_path(path, 1);
 }
 
 int16_t k_mkdir(const char *path)
@@ -330,4 +384,19 @@ void k_fd_put(uint16_t fd, k_fd_entry_t *entry)
         fds[fd] = *entry; /* 今の中身は閉じない（持ち主は控え。AD-23） */
         entry->kind = FD_FREE;
     }
+}
+
+void k_fd_drop(k_fd_entry_t *entry)
+{
+    (void)entry_close(entry); /* 空の項目は何もしない。エラーは捨てる（AD-06 と同じ。SC-17） */
+}
+
+void k_pipe_mark(uint8_t number)
+{
+    pipe_marks |= (uint16_t)(1u << number);
+}
+
+void k_pipe_unmark(uint8_t number)
+{
+    pipe_marks &= (uint16_t)~(1u << number);
 }

@@ -18,6 +18,9 @@ const HELP = [
   '  reboot          restart the OS',
   'External commands (in /bin):',
   '  ls [path]   cat [file...]   hello [arg...]',
+  'Redirection and pipes:',
+  '  command < file   command > file   command >> file',
+  '  command | command',
   '',
 ].join('\n');
 

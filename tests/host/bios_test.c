@@ -515,6 +515,11 @@ int bios_test_cancel_count(void)
     return cancel_count;
 }
 
+void bios_test_break_now(void)
+{
+    break_flag = 1;
+}
+
 int bios_test_break_flag(void)
 {
     return break_flag;

@@ -1,10 +1,12 @@
-// 外部コマンド（C のアプリ）を、シェルの行で動かして確かめる（Phase 3: hello・ls・cat。Phase 4: リダイレクト）。
+// 外部コマンド（C のアプリ）を、シェルの行で動かして確かめる（Phase 3: hello・ls・cat。Phase 4: リダイレクト・パイプ）。
 //
 // コマンドは make apps が作った build/bin/*.lrx を、HostFS の /bin に置いて使う。
 // Phase 3 のテストの出力のエラーは、待っている OS の FD 1 を、k_close と k_open（直接呼ぶ）で差し替えて起こす
 // （差し替えた FD は、行の前後の控えと後始末（AD-06）で、そのまま次の行にも残る。cat は終わる前に
 // FD 1 を閉じるので、cat の出力をファイルに向けたボードは、その 1 行だけに使う）。リダイレクトの道は、
-// 最後の describe が、シェルの行のリダイレクトで確かめる（docs/architecture.md の 6.1）。
+// リダイレクトの describe が、シェルの行のリダイレクトで確かめる（docs/architecture.md の 6.1）。
+// パイプ（最後の describe）は、組み込みコマンドと hello・ls・cat と確認用のアプリ fileop を段に置き、一時ファイルの
+// 名前と消す時を、段の後（command_cleanup の入口）と行の後の HostFS の状態と、OS の bios_fs_unlink の入口で確かめる。
 // 終了の値は、program_exit に着いた時の HL で見る（シェルは終了コードを表示しない。要件 SH-06）。
 // 本物の HostFS では起こせないエラー（opendir、readdir の途中、closedir、入力の read と close、FD 1 の close、
 // 1 回だけの出力のエラー）は、アプリの libc の関数の入口で止めて、呼ばずに負の値を返したことにする
@@ -12,7 +14,7 @@
 //
 // docs/syscall.md の 8 章（hello、ls、cat、SC-21、SC-24、SC-31、SC-32）と 10 章（書き手は 1 つだけ、cat の順と停止、
 // 出力のエラーの文、シェルとの一致）、docs/architecture.md の AD-31、要件 8.2、SH-03〜SH-05、ERR-03、ERR-05、CMD-03、
-// FS-06、FS-07、FS-09。
+// FS-06、FS-07、FS-09。パイプは docs/architecture.md の AD-23・AD-24、docs/syscall.md の SC-29、要件 SH-07、TST-02 の 11。
 import { describe, expect, it } from 'vitest';
 import { O } from './bios';
 import { cApp } from './apps';
@@ -25,8 +27,10 @@ import type { HostFs } from '@z80-lens/hostfs';
 const hello = cApp('bin', 'hello');
 const ls = cApp('bin', 'ls');
 const cat = cApp('bin', 'cat');
+const fileop = cApp('test-apps', 'fileop');
 const GREETING = 'Hello from a C application!';
 const EIO = -5;
+const EINTR = -4;
 
 /** /bin に 3 本のコマンドを置き、files も置いた HostFS（/home/readme.txt は "hi\n"）。 */
 function programs(files: Readonly<Record<string, ArrayLike<number>>> = {}): HostFs {
@@ -533,6 +537,392 @@ describe('外部コマンドのリダイレクト（要件 SH-03、FS-09、ERR-0
     expect(runWithStatus(machine, 'ls / > /home/f')).toEqual({ output: `ls: No space left on device\n${PROMPT}`, status: 1 });
     expect(runWithStatus(machine, 'echo hi > /home/f')).toEqual({ output: `echo: No space left on device\n${PROMPT}`, status: undefined });
     expect(readFile(fs, '/home/f')).toEqual(new Uint8Array());
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+});
+
+describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD-23・AD-24、docs/syscall.md の SC-29）', () => {
+  /** /tmp を持ち、/bin に hello・ls・cat・fileop と files を置いた HostFS。 */
+  function pipes(files: Readonly<Record<string, ArrayLike<number>>> = {}): HostFs {
+    return fsWithPrograms(
+      { '/bin/hello': hello.lrx, '/bin/ls': ls.lrx, '/bin/cat': cat.lrx, '/bin/fileop': fileop.lrx, ...files },
+      ['/tmp'],
+    );
+  }
+
+  /** /tmp の名前（並べたもの）。/tmp が無ければ空。 */
+  function tmpNames(fs: HostFs): string[] {
+    const list = fs.list('/tmp');
+    return list.ok ? list.value.map((entry) => entry.name).sort() : [];
+  }
+
+  function text(fs: HostFs, path: string): string {
+    return new TextDecoder().decode(readFile(fs, path));
+  }
+
+  /** 番地 address から NUL の前までの文字列。 */
+  function cstringAt(machine: LrexMachine, address: number): string {
+    const bytes = machine.peek(address, 128);
+    return String.fromCharCode(...bytes.slice(0, bytes.indexOf(0)));
+  }
+
+  /**
+   * 段の後（command_cleanup の入口）ごとに「/tmp の名前/HostFS のハンドルの数」を、OS の bios_fs_unlink の入口ごとに
+   * パス（HL。abi-z80.md 2.2）を記録する。
+   */
+  function watch(machine: LrexMachine, fs: HostFs) {
+    const stages: string[] = [];
+    const unlinks: string[] = [];
+    const hooks = new Map<number, () => void>([
+      [machine.symbol('_command_cleanup'), () => stages.push(`${tmpNames(fs).join(',')}/${fs.handles().length}`)],
+      [
+        machine.symbol('_bios_fs_unlink'),
+        () => {
+          const state = machine.board.cpu.getState();
+          unlinks.push(cstringAt(machine, (state.H << 8) | state.L));
+        },
+      ],
+    ]);
+    return { hooks, stages, unlinks };
+  }
+
+  /** at の n 回目（1 から）に着いたら、Ctrl-C（UART の Break）を送るフック。 */
+  function breakAt(machine: LrexMachine, at: number, n = 1): Map<number, () => void> {
+    let seen = 0;
+    return new Map([
+      [
+        at,
+        () => {
+          seen++;
+          if (seen === n) {
+            machine.board.uart.sendBreak();
+          }
+        },
+      ],
+    ]);
+  }
+
+  it('2 段・3 段・4 段。組み込みコマンドと外部コマンドの組み合わせ。行の後に一時ファイルとハンドルが残らない', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'hello | cat').output).toBe(`${GREETING}\n${PROMPT}`);
+    expect(runWithStatus(machine, 'hello a "b c" | cat | cat').output).toBe(`${GREETING}\na\nb c\n${PROMPT}`);
+    expect(runWithStatus(machine, 'cat /home/readme.txt | cat | cat | cat').output).toBe(`hi\n${PROMPT}`);
+    expect(runWithStatus(machine, 'echo one  two | cat').output).toBe(`one two\n${PROMPT}`);
+    expect(runWithStatus(machine, 'pwd | cat | cat').output).toBe(`/\n${PROMPT}`);
+    expect(runWithStatus(machine, 'hello | echo z').output).toBe(`z\n${PROMPT}`);
+    expect(runWithStatus(machine, 'ls / | cat').output).toBe(`bin  dev  home  tmp\n${PROMPT}`);
+    // 一時ファイルの名前は約束しないが、前の段からは見える（AD-23）
+    expect(runWithStatus(machine, 'ls /tmp | cat').output).toBe(`.pipe0\n${PROMPT}`);
+    const help = runWithStatus(machine, 'help | cat').output;
+    expect(help).toContain('Redirection and pipes:\n  command < file   command > file   command >> file\n  command | command\n');
+    expect(help.endsWith(`\n${PROMPT}`)).toBe(true);
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('一時ファイルは、無い名前の最小を作り、読み終えたらすぐ消す（4 段では .pipe0・.pipe1・.pipe0）', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    const { hooks, stages, unlinks } = watch(machine, fs);
+    expect(runWithStatus(machine, 'hello a | cat | cat | cat', hooks).output).toBe(`${GREETING}\na\n${PROMPT}`);
+    // 後始末の前のハンドル: cat は終わる前に FD 1 を閉じるので、読んでいる一時ファイルの 1 つだけ
+    expect(stages).toEqual(['.pipe0/1', '.pipe0,.pipe1/1', '.pipe0,.pipe1/1', '.pipe0/1']);
+    expect(unlinks).toEqual(['/tmp/.pipe0', '/tmp/.pipe1', '/tmp/.pipe0']);
+    expect(tmpNames(fs)).toEqual([]);
+  });
+
+  it('後の段の出力が、前の段の出力より短くても、古い中身は残らない', () => {
+    const fs = pipes({ '/home/long': bytes('a long line of text\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/long | cat | echo s | cat | cat').output).toBe(`s\n${PROMPT}`);
+    expect(runWithStatus(machine, 'cat /home/long | cat | hello | cat').output).toBe(`${GREETING}\n${PROMPT}`);
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('最初の段の < と、最後の段の >・>>。出力のファイルは前の段から見えない', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat < /home/readme.txt | cat > /home/out').output).toBe(PROMPT);
+    expect(runWithStatus(machine, 'hello x | cat >> /home/out').output).toBe(PROMPT);
+    expect(runWithStatus(machine, '< /home/readme.txt cat | cat | cat >> /home/out').output).toBe(PROMPT);
+    expect(text(fs, '/home/out')).toBe(`hi\n${GREETING}\nx\nhi\n`);
+    // 前の段の fileop には、保留の出力が FD 3 として見えない（FD 3 を閉じると EBADF）
+    expect(runWithStatus(machine, 'fileop c 3 | cat > /home/out').output).toBe(`c 3: Bad file descriptor\n${PROMPT}`);
+    expect(text(fs, '/home/out')).toBe('');
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('cat a | cat > a は、a を空にした後、最初の段が EBUSY。cat < a | cat > a は、どの段も実行しない', () => {
+    const fs = pipes({ '/home/a': bytes('A\n'), '/home/b': bytes('B\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/a | cat > /home/a')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: 0 });
+    expect(text(fs, '/home/a')).toBe('');
+    expect(runWithStatus(machine, 'cat < /home/b | cat > /home/b')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: undefined });
+    expect(text(fs, '/home/b')).toBe('B\n');
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('前の段が失敗しても、次の段を実行する（終了コードは出さない）', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /nosuch | hello')).toEqual({
+      output: `cat: No such file or directory\n${GREETING}\n${PROMPT}`,
+      status: 0,
+    });
+    expect(runWithStatus(machine, 'nosuch | echo b').output).toBe(`nosuch: No such file or directory\nb\n${PROMPT}`);
+    expect(runWithStatus(machine, 'echo a | /home/readme.txt | cat').output).toBe(`/home/readme.txt: Exec format error\n${PROMPT}`);
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('行の誤り・段の中の cd と reboot・開けないリダイレクトは、どの段も実行せず、一時ファイルも作らない', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    const { hooks, stages, unlinks } = watch(machine, fs);
+    const refused: readonly (readonly [string, string])[] = [
+      ['hello | | cat', 'lrex: missing command'],
+      ['hello |', 'lrex: missing command'],
+      ['| cat', 'lrex: missing command'],
+      ['hello | cat < /home/readme.txt', 'lrex: too many redirections'],
+      ['hello > /home/x | cat', 'lrex: too many redirections'],
+      ['hello | cat >', 'lrex: missing file name'],
+      ['hello | cd /home', 'lrex: cd: not allowed in a pipeline'],
+      ['reboot | cat', 'lrex: reboot: not allowed in a pipeline'],
+      ['hello < /nosuch | cat', 'hello: No such file or directory'],
+      ['hello | cat > /nosuch/out', 'cat: No such file or directory'],
+      ['hello | cat >> /home', 'cat: Is a directory'],
+    ];
+    for (const [line, message] of refused) {
+      expect(runWithStatus(machine, line, hooks), line).toEqual({ output: `${message}\n${PROMPT}`, status: undefined });
+    }
+    // 開けないリダイレクトの 3 行だけが、後始末を通る（一時ファイルは無い）
+    expect(stages).toEqual(['/0', '/0', '/0']);
+    expect(unlinks).toEqual([]);
+    expect(fs.stat('/home/x').ok).toBe(false);
+    expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+  });
+
+  it('/tmp にある利用者のファイルは、使わず、壊さない。10 個ともあれば lrex: pipe: File exists', () => {
+    const fs = pipes({ '/tmp/.pipe0': bytes('user0'), '/tmp/.pipe2': bytes('user2') });
+    const machine = boot(fs);
+    const { hooks, stages, unlinks } = watch(machine, fs);
+    expect(runWithStatus(machine, 'hello | cat | cat', hooks).output).toBe(`${GREETING}\n${PROMPT}`);
+    expect(stages).toEqual(['.pipe0,.pipe1,.pipe2/1', '.pipe0,.pipe1,.pipe2,.pipe3/1', '.pipe0,.pipe2,.pipe3/1']);
+    expect(unlinks).toEqual(['/tmp/.pipe1', '/tmp/.pipe3']);
+    expect(text(fs, '/tmp/.pipe0')).toBe('user0');
+    expect(text(fs, '/tmp/.pipe2')).toBe('user2');
+    for (const number of [1, 3, 4, 5, 6, 7, 8, 9]) {
+      expect(fs.writeFile(`/tmp/.pipe${number}`, bytes(`user${number}`)).ok).toBe(true);
+    }
+    expect(runWithStatus(machine, 'hello | cat')).toEqual({ output: `lrex: pipe: File exists\n${PROMPT}`, status: undefined });
+    expect(tmpNames(fs)).toHaveLength(10);
+    expect(text(fs, '/tmp/.pipe9')).toBe('user9');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('.pipe0〜.pipe7 があれば、4 段の行は .pipe8・.pipe9・.pipe8。.pipe0〜.pipe8 があれば、2 段目で File exists', () => {
+    const users = (last: number) =>
+      Object.fromEntries(Array.from({ length: last + 1 }, (_, number) => [`/tmp/.pipe${number}`, bytes(`user${number}`)]));
+    const fs = pipes(users(7));
+    const machine = boot(fs);
+    const { hooks, unlinks } = watch(machine, fs);
+    expect(runWithStatus(machine, 'hello | cat | cat | cat', hooks).output).toBe(`${GREETING}\n${PROMPT}`);
+    expect(unlinks).toEqual(['/tmp/.pipe8', '/tmp/.pipe9', '/tmp/.pipe8']);
+    expect(tmpNames(fs)).toHaveLength(8);
+    const full = pipes(users(8));
+    const second = boot(full);
+    const watched = watch(second, full);
+    expect(runWithStatus(second, 'hello | cat | cat > /home/out', watched.hooks)).toEqual({
+      output: `lrex: pipe: File exists\n${PROMPT}`,
+      status: 0,
+    });
+    // 1 段目（出力は .pipe9）の後始末と、2 段目の準備の失敗の後始末。.pipe9 は行の終わりに消し、保留の出力も閉じた
+    const all = Array.from({ length: 10 }, (_, number) => `.pipe${number}`).join(',');
+    expect(watched.stages).toEqual([`${all}/2`, `${all}/2`]);
+    expect(watched.unlinks).toEqual(['/tmp/.pipe9']);
+    expect(text(full, '/tmp/.pipe8')).toBe('user8');
+    expect(tmpNames(full)).toHaveLength(9);
+    expect(second.fs?.handles()).toEqual([]);
+  });
+
+  it('一時ファイルを作れない: /tmp が無い（ENOENT）、/tmp がファイル（ENOTDIR）、HostFS が無い（EIO）。1 段の行は動く', () => {
+    const fs = fsWithPrograms({ '/bin/hello': hello.lrx, '/bin/cat': cat.lrx });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'hello | cat')).toEqual({
+      output: `lrex: pipe: No such file or directory\n${PROMPT}`,
+      status: undefined,
+    });
+    expect(runWithStatus(machine, 'hello').output).toBe(`${GREETING}\n${PROMPT}`);
+    expect(machine.fs?.handles()).toEqual([]);
+    expect(fs.writeFile('/tmp', bytes('a file')).ok).toBe(true);
+    expect(runWithStatus(machine, 'echo a | cat')).toEqual({ output: `lrex: pipe: Not a directory\n${PROMPT}`, status: undefined });
+    expect(text(fs, '/tmp')).toBe('a file');
+    const none = new LrexMachine({ hostFs: 'none' });
+    expect(none.line('echo a | echo b')).toBe(`echo a | echo b\nlrex: pipe: I/O error\n${PROMPT}`);
+    expect(none.line('echo c')).toBe(`echo c\nc\n${PROMPT}`);
+  });
+
+  it('段のアプリは、使用中の一時ファイルを書くために開けず、消せない。FD 0・1 を閉じた後も同じで、中身も名前も残る（SC-29）', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    // FD 0・1 を閉じる前。x で .pipe0 を .pipe1 に写した後、.pipe1 を空にしようとしても、次の段は前の段の出力を読む
+    expect(
+      runWithStatus(machine, 'hello | fileop x t /tmp/.pipe0 u /tmp/.pipe0 t /tmp/.pipe1 u /tmp/.pipe1 r /tmp/.pipe1 | cat').output,
+    ).toBe(
+      [
+        't /tmp/.pipe0: Resource busy',
+        'u /tmp/.pipe0: Resource busy',
+        't /tmp/.pipe1: Resource busy',
+        'u /tmp/.pipe1: Resource busy',
+        'r /tmp/.pipe1: Resource busy', // 書き手がいる（要件 FS-09）
+        GREETING,
+        PROMPT,
+      ].join('\n'),
+    );
+    // FD 0・1 を閉じた後。書き方を変えても同じ。読むだけの open は、書き手がいなくなれば通る（空いた FD 0 に入る）
+    expect(runWithStatus(machine, 'hello | fileop c 0 c 1 w /tmp//.pipe0 a /tmp/./.pipe1 u /tmp/.pipe1 r /tmp/.pipe1 | cat').output).toBe(
+      [
+        'c 0: 0',
+        'c 1: 0',
+        'w /tmp//.pipe0: Resource busy',
+        'a /tmp/./.pipe1: Resource busy',
+        'u /tmp/.pipe1: Resource busy',
+        'r /tmp/.pipe1: 0',
+        PROMPT,
+      ].join('\n'),
+    );
+    // 相対パス
+    expect(machine.line('cd /tmp')).toBe('cd /tmp\nlrex:/tmp$ ');
+    expect(runWithStatus(machine, 'hello | fileop c 1 n .pipe1 u ./.pipe0 n ../tmp/.pipe0 | cat').output).toBe(
+      ['c 1: 0', 'n .pipe1: Resource busy', 'u ./.pipe0: Resource busy', 'n ../tmp/.pipe0: Resource busy', 'lrex:/tmp$ '].join('\n'),
+    );
+    expect(machine.line('cd /')).toBe(`cd /\n${PROMPT}`);
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('消すのを試した後・行の終わりの後・使っていない名前は守らない（アプリが作って消せる）', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    // 3 段目: .pipe0 はシェルが消した後。読んでいる .pipe1 は守る。使っていない .pipe5 は守らない
+    expect(runWithStatus(machine, 'hello | cat | fileop n /tmp/.pipe0 c 3 u /tmp/.pipe0 n /tmp/.pipe1 n /tmp/.pipe5').output).toBe(
+      [
+        'n /tmp/.pipe0: 3',
+        'c 3: 0',
+        'u /tmp/.pipe0: 0',
+        'n /tmp/.pipe1: Resource busy',
+        'n /tmp/.pipe5: 3',
+        PROMPT,
+      ].join('\n'),
+    );
+    expect(tmpNames(fs)).toEqual(['.pipe5']);
+    // 行の終わりの後
+    expect(runWithStatus(machine, 'fileop n /tmp/.pipe1 c 3 u /tmp/.pipe1 u /tmp/.pipe5').output).toBe(
+      ['n /tmp/.pipe1: 3', 'c 3: 0', 'u /tmp/.pipe1: 0', 'u /tmp/.pipe5: 0', PROMPT].join('\n'),
+    );
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('前の段が FD 2〜7 をファイルで埋めると、HostFS のハンドルは 9 個。終わった後に、同じ出力のファイルを開ける', () => {
+    const fs = pipes();
+    const machine = boot(fs);
+    const { hooks, stages } = watch(machine, fs);
+    // 行は 127 文字まで: /home で、相対パスで書く
+    expect(machine.line('cd /home')).toBe('cd /home\nlrex:/home$ ');
+    const opens = Array.from({ length: 6 }, () => 'r readme.txt').join(' ');
+    expect(runWithStatus(machine, `< readme.txt fileop c 2 ${opens} | cat > out`, hooks).output).toBe('lrex:/home$ ');
+    // FD 0（入力）・FD 1（.pipe0）・FD 2〜7（readme.txt）と、保留の out。cat は終わる前に FD 1（out）を閉じる
+    expect(stages).toEqual(['.pipe0/9', '.pipe0/1']);
+    expect(text(fs, '/home/out')).toBe('');
+    expect(runWithStatus(machine, 'echo again > out').output).toBe('lrex:/home$ ');
+    expect(text(fs, '/home/out')).toBe('again\n');
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  describe('Ctrl-C（^C は 1 回だけで、後の段は実行しない。後始末の後に届いた受信は残る）', () => {
+    it('段のアプリの tty の入力待ち', () => {
+      const fs = pipes();
+      const machine = boot(fs);
+      expect(send(machine, 'cat | hello\r').output).toBe('cat | hello\n');
+      expect(send(machine, 'abc\r').output).toBe('abc\n');
+      expect(machine.sendBreak()).toBe(`^C\n${PROMPT}`);
+      expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+      expect(tmpNames(fs)).toEqual([]);
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('段のアプリのシステムコールの入口', () => {
+      const fs = pipes();
+      const machine = boot(fs);
+      const hooks = breakAt(machine, hello.symbol('_lrx_syscall'));
+      expect(runWithStatus(machine, 'hello | hello', hooks)).toEqual({ output: `^C\n${PROMPT}`, status: EINTR });
+      expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+      expect(tmpNames(fs)).toEqual([]);
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('main の return の直前と後（段と段の間）と、組み込みコマンドの段の最中', () => {
+      const fs = pipes();
+      const machine = boot(fs);
+      const cleanup = machine.symbol('_command_cleanup');
+      // main の RET は OS へ直接戻る（crt0 は exit を呼ばない。abi-z80.md の AB-04）: システムコールを通らない
+      expect(runWithStatus(machine, 'hello | hello', breakAt(machine, machine.symbol('main_returned')))).toEqual({
+        output: `^C\n${PROMPT}`,
+        status: 0,
+      });
+      expect(runWithStatus(machine, 'hello | hello', breakAt(machine, cleanup))).toEqual({ output: `^C\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'echo a | hello', breakAt(machine, machine.symbol('_builtin_run')))).toEqual({
+        output: `^C\n${PROMPT}`,
+        status: undefined,
+      });
+      expect(runWithStatus(machine, 'echo a | echo b | hello > /home/out', breakAt(machine, cleanup, 2))).toEqual({
+        output: `^C\n${PROMPT}`,
+        status: undefined,
+      });
+      expect(text(fs, '/home/out')).toBe(''); // 出力のファイルは最初の段の前に開いた。保留のまま閉じる
+      expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+      expect(tmpNames(fs)).toEqual([]);
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('最後の段の後に残った Break は、次の行の入力が扱う', () => {
+      const fs = pipes();
+      const machine = boot(fs);
+      const hooks = breakAt(machine, machine.symbol('_command_cleanup'), 2);
+      expect(runWithStatus(machine, 'hello | hello', hooks)).toEqual({ output: `${GREETING}\n${PROMPT}^C\n${PROMPT}`, status: 0 });
+      expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+      expect(tmpNames(fs)).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['上限をまたぐ', HOST_FS_MAX_FILE_BYTES - 100],
+    ['上限にちょうど達する', HOST_FS_MAX_FILE_BYTES],
+  ])('前の段の書き込みが 1 MiB の%s: 書けた分だけが一時ファイルに残り、続けて書くと ENOSPC。次の段は動く', (_, size) => {
+    const fs = pipes({ '/home/big': new Uint8Array(size), '/home/small': new Uint8Array(200) });
+    const machine = boot(fs);
+    const sizes: number[] = [];
+    const hooks = new Map([
+      [
+        machine.symbol('_command_cleanup'),
+        () => {
+          const entry = fs.stat('/tmp/.pipe0');
+          sizes.push(entry.ok ? entry.value.size : -1);
+        },
+      ],
+    ]);
+    expect(runWithStatus(machine, 'cat /home/big /home/small | hello', hooks)).toEqual({
+      output: `cat: No space left on device\n${GREETING}\n${PROMPT}`,
+      status: 0,
+    });
+    expect(sizes).toEqual([HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_FILE_BYTES]);
+    expect(tmpNames(fs)).toEqual([]);
     expect(machine.fs?.handles()).toEqual([]);
   });
 });

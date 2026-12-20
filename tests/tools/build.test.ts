@@ -444,9 +444,9 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
       expect(testApps('sw-link/obj', 'sw-link/b', noPuts).status).not.toBe(0);
       const back = testApps('sw-link/obj', 'sw-link/a', all);
       expect(back.status, back.output).toBe(0);
-      expect(names(`${work}/sw-link/a/test-apps`)).toEqual(['abi.lrx', 'arith.lrx', 'example.lrx']);
+      expect(names(`${work}/sw-link/a/test-apps`)).toEqual(['abi.lrx', 'arith.lrx', 'example.lrx', 'fileop.lrx']);
       expect(names(`${work}/sw-link/a/link/test-apps`).filter((name) => name.endsWith('.noi'))).toEqual(
-        ['abi.noi', 'arith.noi', 'example.noi'],
+        ['abi.noi', 'arith.noi', 'example.noi', 'fileop.noi'],
       );
       // 記号の一覧が無ければ、リンクし直す
       rmSync(`${workPath}sw-link/a/link/test-apps/example.noi`);

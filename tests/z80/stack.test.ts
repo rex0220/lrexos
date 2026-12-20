@@ -66,6 +66,10 @@ const SCENES: readonly (readonly [string, (machine: LrexMachine) => void])[] = [
     machine.line('pwd < out');
   }],
   ['redirection (open error)', (machine) => void machine.line('echo a < nosuch > out')],
+  // 既定の FS には /tmp が無い: 一時ファイルを作れない道（一時ファイルを使う場面は、C のアプリの場面）
+  ['pipe (no /tmp: lrex: pipe: ...)', (machine) => void machine.line('echo a | echo b > out')],
+  ['pipe (cd refused)', (machine) => void machine.line('echo a | cd /dev')],
+  ['line error: missing command (| |)', (machine) => void machine.line('echo a | | echo b')],
   ['line error: unterminated quote', (machine) => void machine.line('echo "abc')],
   ['line error: too many redirections', (machine) => void machine.line('echo a > b > c')],
   ['line error: missing file name', (machine) => void machine.line('echo a >')],
@@ -301,17 +305,21 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('C のアプリの実行（crt0・libc・補助関数・ls・cat。シェルから。Phase 3 Step 3・4）', () => {
+  it('C のアプリの実行（crt0・libc・補助関数・ls・cat・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2）', () => {
     const machine = tracked({
-      hostFs: fsWithPrograms({
-        '/bin/hello': cApp('bin', 'hello').lrx,
-        '/bin/ls': cApp('bin', 'ls').lrx,
-        '/bin/cat': cApp('bin', 'cat').lrx,
-        '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
-        '/bin/abi': cApp('test-apps', 'abi').lrx,
-        '/bin/arith': cApp('test-apps', 'arith').lrx,
-        '/bin/example': cApp('test-apps', 'example').lrx,
-      }),
+      hostFs: fsWithPrograms(
+        {
+          '/bin/hello': cApp('bin', 'hello').lrx,
+          '/bin/ls': cApp('bin', 'ls').lrx,
+          '/bin/cat': cApp('bin', 'cat').lrx,
+          '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
+          '/bin/abi': cApp('test-apps', 'abi').lrx,
+          '/bin/arith': cApp('test-apps', 'arith').lrx,
+          '/bin/example': cApp('test-apps', 'example').lrx,
+          '/bin/fileop': cApp('test-apps', 'fileop').lrx,
+        },
+        ['/tmp'],
+      ),
     });
     const scenes: readonly (readonly [string, () => void])[] = [
       ['C app: hello (15 arguments)', () => void machine.line('hello 1 2 3 4 5 6 7 8 9 a b c d e f')],
@@ -333,6 +341,9 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
         machine.line('a line for cat');
         machine.type('\x04');
       }],
+      ['pipe: cat < file | cat | cat > file', () => void machine.line('cat < /home/data | cat | cat > /home/piped')],
+      ['pipe: echo | hello | cat (built-in stage)', () => void machine.line('echo a b | hello 1 2 | cat')],
+      ['pipe: fileop (SC-29 EBUSY), stage error', () => void machine.line('nosuch | fileop t /tmp/.pipe0 u /tmp/.pipe1 | cat')],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {
         const k = new Kernel(machine);

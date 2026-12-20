@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * 外部プログラムの実行（kernel/program.c の program_run）と、コマンドの前後の控えと後始末（kernel/fd.c の
- * k_fd_save・command_cleanup）と、FD の項目を移す API（k_fd_take・k_fd_put）のテスト。テスト用の BIOS の FS・app_area・program_start の代わりを使う。
+ * k_fd_save・command_cleanup）と、FD の項目を移す API（k_fd_take・k_fd_put）と、保留の項目を閉じる k_fd_drop のテスト。テスト用の BIOS の FS・app_area・program_start の代わりを使う。
  * レジスタ・スタック・32,767 バイトを超える読み込みは、Z80 の実行テスト（tests/z80/program.test.ts）が確かめる。
  *
  * docs/executable-format.md の 2 章・3 章・4 章（順 1〜18、EF-02〜EF-04、EF-06、EF-11、EF-12）・5 章（EF-09）・
@@ -852,6 +852,59 @@ TEST(put_over_a_file_leaves_it_open)
     CHECK_INT(bios_test_fs_open_handles(), 1); /* /a のハンドルは、持ち主が無いまま残る */
 }
 
+/* ---- 保留の項目を閉じる（AD-23 の「実装」。syscall.md の 9 章）---- */
+
+TEST(drop_closes_the_entry_outside_the_table)
+{
+    /* 表から取り出した項目を、FD の表を通さずに閉じて空にする。もう一度呼んでも何もしない。FD の表は変わらない */
+    k_fd_entry_t entry;
+    start();
+    bios_test_fs_put("/f", "", 0);
+    CHECK_INT(k_open("/f", O_WRITE), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    CHECK_INT(k_open("/dev/null", O_READ), 3);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 1);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 1);
+    k_fd_put(4, &entry); /* 空: 何も置かない */
+    CHECK_INT(k_close(4), -EBADF);
+    CHECK_INT(k_close(3), 0); /* /dev/null はそのまま */
+    /* 閉じた後は、同じファイルを書くために開ける（書き手が残っていない。FS-09） */
+    CHECK_INT(k_open("/f", O_WRITE), 3);
+    CHECK_INT(k_close(3), 0);
+}
+
+TEST(drop_ignores_close_errors_and_kinds)
+{
+    /* CLOSE のエラーは捨て、項目は空になる（SC-17）。ディレクトリは CLOSEDIR、デバイスと一覧は HostFS に送らない */
+    k_fd_entry_t entry;
+    start();
+    bios_test_fs_put("/f", "", 0);
+    CHECK_INT(k_open("/f", O_WRITE), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 0, -EIO);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 1);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 1);
+    CHECK_INT(bios_test_fs_open_handles(), 1); /* HostFS のハンドルは残る（SC-17 の例外） */
+    CHECK_INT(k_opendir("/"), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSEDIR), 1);
+    CHECK_INT(k_open("/dev/tty", O_WRITE), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    CHECK_INT(k_opendir("/dev"), 3);
+    k_fd_drop(&entry);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 1);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSEDIR), 1);
+    CHECK_INT(k_open("/dev/null", O_READ), 3); /* FD 3 は空いている */
+}
+
 int main(void)
 {
     RUN(loads_and_starts);
@@ -882,5 +935,7 @@ int main(void)
     RUN(take_and_put_every_kind);
     RUN(put_does_not_close_and_empties_the_entry);
     RUN(put_over_a_file_leaves_it_open);
+    RUN(drop_closes_the_entry_outside_the_table);
+    RUN(drop_ignores_close_errors_and_kinds);
     return test_finish("test_program");
 }

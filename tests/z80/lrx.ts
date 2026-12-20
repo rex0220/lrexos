@@ -69,8 +69,14 @@ export function cstring(text: string): number[] {
   return [...encoder.encode(text), 0];
 }
 
-/** /dev・/bin・/home・/home/readme.txt（"hi\n"）を持つ HostFS に、files を置いたもの（まだボードにつないでいない）。 */
-export function fsWithPrograms(files: Readonly<Record<string, ArrayLike<number>>> = {}): HostFs {
+/**
+ * /dev・/bin・/home・/home/readme.txt（"hi\n"）と、directories（/tmp など）を持つ HostFS に、files を置いたもの
+ * （まだボードにつないでいない）。
+ */
+export function fsWithPrograms(
+  files: Readonly<Record<string, ArrayLike<number>>> = {},
+  directories: readonly string[] = [],
+): HostFs {
   const fs = hostFsWith(
     JSON.stringify({
       format: 'lrexos-fs',
@@ -80,6 +86,7 @@ export function fsWithPrograms(files: Readonly<Record<string, ArrayLike<number>>
         { path: '/bin', type: 'dir' },
         { path: '/home', type: 'dir' },
         { path: '/home/readme.txt', type: 'file', content: 'aGkK' },
+        ...directories.map((path) => ({ path, type: 'dir' })),
       ],
     }),
   );

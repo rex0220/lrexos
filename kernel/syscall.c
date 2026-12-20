@@ -226,7 +226,7 @@ int16_t syscall_dispatch(uint16_t block)
         program_exit((int16_t)(arg0 & 0xFFu)); /* 終了コードは下位 8 ビット（SC-05） */
         return 0;                              /* 戻らない */
     case LRX_SYS_OPEN:
-        result = k_open((const char *)app_ptr(arg0), arg1);
+        result = k_app_open((const char *)app_ptr(arg0), arg1); /* SC-29 の行を含む */
         break;
     case LRX_SYS_CLOSE:
         result = k_close(arg0);
@@ -244,7 +244,7 @@ int16_t syscall_dispatch(uint16_t block)
         }
         break;
     case LRX_SYS_UNLINK:
-        result = k_unlink((const char *)app_ptr(arg0));
+        result = k_app_unlink((const char *)app_ptr(arg0)); /* SC-29 の行を含む */
         break;
     case LRX_SYS_MKDIR:
         result = k_mkdir((const char *)app_ptr(arg0));

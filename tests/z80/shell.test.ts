@@ -19,6 +19,8 @@ const HELP = [
   'External commands (in /bin):',
   '  ls [-1] [path]   cat [file...]   cp src dst   rm file...',
   '  mkdir dir...   uname   hello [arg...]',
+  '  grep text [file...]   wc [file...]   head [-n lines] [file]',
+  '  hexdump [file...]',
   'Redirection and pipes:',
   '  command < file   command > file   command >> file',
   '  command | command',

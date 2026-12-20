@@ -10,7 +10,7 @@
 // 終了の値は、program_exit に着いた時の HL で見る（シェルは終了コードを表示しない。要件 SH-06）。
 // 本物の HostFS では起こせないエラー（opendir、readdir の途中、closedir、入力の read と close、FD 1 の close、
 // 1 回だけの出力のエラー）は、アプリの libc の関数の入口で止めて、呼ばずに負の値を返したことにする
-// （docs/architecture.md の 6.1）。
+// （docs/architecture.md の 6.1。道具は tests/z80/commands.ts。grep・wc・head・hexdump は text-commands.test.ts）。
 //
 // docs/syscall.md の 8 章（hello、ls、cat、SC-21、SC-24、SC-31、SC-32）と 10 章（書き手は 1 つだけ、cat の順と停止、
 // 出力のエラーの文、シェルとの一致）、docs/architecture.md の AD-31、要件 8.2、SH-03〜SH-05、ERR-03、ERR-05、CMD-03、
@@ -18,10 +18,22 @@
 import { describe, expect, it } from 'vitest';
 import { O } from './bios';
 import { cApp } from './apps';
+import {
+  breakAt,
+  bytes,
+  failAt,
+  fillFs,
+  readFile,
+  recordHl,
+  replaceStdout,
+  returnNow,
+  runWithStatus,
+  send,
+} from './commands';
 import { Kernel } from './kernel';
 import { fsWithPrograms } from './lrx';
-import { LrexMachine, PROMPT, VERSION, banner, lf } from './machine';
-import { HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_TOTAL_BYTES } from '@z80-lens/hostfs';
+import { LrexMachine, PROMPT, VERSION, banner } from './machine';
+import { HOST_FS_MAX_FILE_BYTES } from '@z80-lens/hostfs';
 import type { HostFs } from '@z80-lens/hostfs';
 
 const hello = cApp('bin', 'hello');
@@ -39,143 +51,6 @@ function programs(files: Readonly<Record<string, ArrayLike<number>>> = {}): Host
 
 function boot(fs: HostFs = programs()): LrexMachine {
   return new LrexMachine({ hostFs: fs });
-}
-
-function bytes(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
-}
-
-/** 打つ文字を送って入力待ちまで動かし、出力（改行は LF）と、program_exit に着いた時の HL（終了の値）を返す。 */
-function send(
-  machine: LrexMachine,
-  text: string,
-  hooks: ReadonlyMap<number, () => void> = new Map(),
-): { output: string; status: number | undefined } {
-  const programExit = machine.symbol('_program_exit');
-  let status: number | undefined;
-  machine.board.uart.receive(Array.from(text, (c) => c.charCodeAt(0)));
-  const output = lf(
-    machine.runStopping([programExit, ...hooks.keys()], (pc) => {
-      if (pc === programExit) {
-        const state = machine.board.cpu.getState();
-        status = (((state.H << 8) | state.L) ^ 0x8000) - 0x8000;
-      } else {
-        hooks.get(pc)?.();
-      }
-    }).text,
-  );
-  return { output, status };
-}
-
-/** 1 行を打ち、エコーの後の出力と終了の値を返す。 */
-function runWithStatus(
-  machine: LrexMachine,
-  text: string,
-  hooks?: ReadonlyMap<number, () => void>,
-): { output: string; status: number | undefined } {
-  const { output, status } = send(machine, `${text}\r`, hooks);
-  expect(output.startsWith(`${text}\n`)).toBe(true);
-  return { output: output.slice(text.length + 1), status };
-}
-
-/** 3 つ目からの引数を、スタックに置く関数（バイト数）。abi-z80.md 2.2 の約束で、呼ばれた側が取り除く。 */
-const STACK_ARGUMENTS: Readonly<Record<string, number>> = { _read: 2, _write: 2, _lrx_write_all: 2 };
-
-/**
- * 入口で止まった関数 name を呼ばずに、value を返したことにする（DE = value。戻り先へ戻り、スタックの引数も
- * 取り除く。abi-z80.md 2.2 の __sdcccall(1)）。
- */
-function returnNow(machine: LrexMachine, name: string, value: number): void {
-  const state = machine.board.cpu.getState();
-  const [low = 0, high = 0] = machine.peek(state.SP, 2);
-  const sp = (state.SP + 2 + (STACK_ARGUMENTS[name] ?? 0)) & 0xffff;
-  machine.board.cpu.setState({ PC: low | (high << 8), SP: sp, D: (value >> 8) & 0xff, E: value & 0xff });
-}
-
-/** アプリの関数 name の入口に着いた回を数え、fail の回（1 から数える。0 なら数えるだけ）に、value を返したことにする。 */
-function failAt(machine: LrexMachine, app: { symbol(name: string): number }, name: string, fail: number, value: number) {
-  const seen = { count: 0 };
-  const hooks = new Map([
-    [
-      app.symbol(name),
-      () => {
-        seen.count++;
-        if (seen.count === fail) {
-          returnNow(machine, name, value);
-        }
-      },
-    ],
-  ]);
-  return { hooks, seen };
-}
-
-/** アプリの関数 name を呼んだときの HL（1 番目の引数）を集める。 */
-function recordHl(machine: LrexMachine, app: { symbol(name: string): number }, name: string) {
-  const values: number[] = [];
-  const hooks = new Map([
-    [
-      app.symbol(name),
-      () => {
-        const state = machine.board.cpu.getState();
-        values.push((state.H << 8) | state.L);
-      },
-    ],
-  ]);
-  return { hooks, values };
-}
-
-/** at の n 回目（1 から）に着いたら、Ctrl-C（UART の Break）を送るフック。 */
-function breakAt(machine: LrexMachine, at: number, n = 1): Map<number, () => void> {
-  let seen = 0;
-  return new Map([
-    [
-      at,
-      () => {
-        seen++;
-        if (seen === n) {
-          machine.board.uart.sendBreak();
-        }
-      },
-    ],
-  ]);
-}
-
-/** 待っている OS の FD 1 を閉じて、path を flags で開き直す（空いている最小の番号の 1 に入る）。 */
-function replaceStdout(machine: LrexMachine, path: string, flags: number): void {
-  const k = new Kernel(machine);
-  expect(k.close(1)).toBe(0);
-  expect(k.open(path, flags)).toBe(1);
-}
-
-function readFile(fs: HostFs, path: string): Uint8Array {
-  const read = fs.readFile(path);
-  if (!read.ok) {
-    throw new Error(`cannot read ${path}`);
-  }
-  return read.value;
-}
-
-/** HostFS のファイルの大きさの合計。 */
-function usedBytes(fs: HostFs, path = '/'): number {
-  const list = fs.list(path);
-  if (!list.ok) {
-    throw new Error(`cannot list ${path}`);
-  }
-  return list.value.reduce((sum, entry) => {
-    const child = `${path === '/' ? '' : path}/${entry.name}`;
-    return sum + (entry.kind === 'directory' ? usedBytes(fs, child) : entry.size);
-  }, 0);
-}
-
-/** HostFS の全体の容量（4 MiB）を、空きが free バイトになるまで、1 MiB までのファイル（/home/fill0〜）で使う。 */
-function fillFs(fs: HostFs, free = 0): void {
-  let fill = HOST_FS_MAX_TOTAL_BYTES - usedBytes(fs) - free;
-  for (let index = 0; fill > 0; index++) {
-    const size = Math.min(fill, HOST_FS_MAX_FILE_BYTES);
-    expect(fs.writeFile(`/home/fill${index}`, new Uint8Array(size)).ok).toBe(true);
-    fill -= size;
-  }
-  expect(usedBytes(fs)).toBe(HOST_FS_MAX_TOTAL_BYTES - free);
 }
 
 describe('hello（要件 8.2。docs/syscall.md の 8 章）', () => {

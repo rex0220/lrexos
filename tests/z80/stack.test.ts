@@ -320,7 +320,7 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('C のアプリの実行（crt0・libc・補助関数・外部コマンド・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2・3）', () => {
+  it('C のアプリの実行（crt0・libc・補助関数・外部コマンド・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2〜4）', () => {
     const machine = tracked({
       hostFs: fsWithPrograms(
         {
@@ -331,6 +331,11 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
           '/bin/rm': cApp('bin', 'rm').lrx,
           '/bin/mkdir': cApp('bin', 'mkdir').lrx,
           '/bin/uname': cApp('bin', 'uname').lrx,
+          '/bin/grep': cApp('bin', 'grep').lrx,
+          '/bin/wc': cApp('bin', 'wc').lrx,
+          '/bin/head': cApp('bin', 'head').lrx,
+          '/bin/hexdump': cApp('bin', 'hexdump').lrx,
+          '/home/lines': new TextEncoder().encode('one a\ntwo b\nthree a\nfour\n\x7f\x80 tail'),
           '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
           '/bin/abi': cApp('test-apps', 'abi').lrx,
           '/bin/arith': cApp('test-apps', 'arith').lrx,
@@ -380,6 +385,19 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
         machine.line('uname');
         machine.line('uname > /dev/led');
       }],
+      ['command: grep (long line, 2 files)', () => {
+        machine.line('grep ! /home/data');
+        machine.line('grep a /home/lines /home/nosuch /home/lines');
+      }],
+      ['command: wc (total), head -n 2', () => {
+        machine.line('wc /home/lines /home/data');
+        machine.line('head -n 2 /home/lines');
+      }],
+      ['command: hexdump, head > /dev/led', () => {
+        machine.line('hexdump /home/lines /home/readme.txt');
+        machine.line('head -n 1 /home/readme.txt > /dev/led');
+      }],
+      ['pipe: cat | grep | wc', () => void machine.line('cat /home/lines /home/data | grep a | wc')],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {
         const k = new Kernel(machine);

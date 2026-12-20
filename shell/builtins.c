@@ -20,6 +20,8 @@ static const char help_text[] =
     "External commands (in /bin):\n"
     "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n"
     "  mkdir dir...   uname   hello [arg...]\n"
+    "  grep text [file...]   wc [file...]   head [-n lines] [file]\n"
+    "  hexdump [file...]\n"
     "Redirection and pipes:\n"
     "  command < file   command > file   command >> file\n"
     "  command | command\n";

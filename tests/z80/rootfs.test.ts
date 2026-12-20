@@ -24,7 +24,7 @@ describe('初期 FS（build/rootfs.json）', () => {
     const machine = boot();
     expect(machine.boot.text.replace(/\r\n/g, '\n')).toBe(banner('HostFS (protocol 1)'));
     expect(run(machine, 'ls')).toBe(`bin  dev  etc  home  tmp\n${PROMPT}`);
-    expect(run(machine, 'ls /bin')).toBe(`cat  cp  hello  ls  mkdir  rm  uname\n${PROMPT}`);
+    expect(run(machine, 'ls /bin')).toBe(`cat  cp  grep  head  hello  hexdump  ls  mkdir  rm  uname  wc\n${PROMPT}`);
     expect(run(machine, 'ls /dev')).toBe(`dip  led  null  tty\n${PROMPT}`);
     expect(run(machine, 'ls /etc')).toBe(PROMPT);
     expect(run(machine, 'ls /tmp')).toBe(PROMPT);
@@ -32,8 +32,21 @@ describe('初期 FS（build/rootfs.json）', () => {
     expect(run(machine, 'cat /home/readme.txt')).toBe(`${README}${PROMPT}`);
     expect(run(machine, 'hello LrexOS')).toBe(`Hello from a C application!\nLrexOS\n${PROMPT}`);
     expect(run(machine, 'help')).toContain(
-      'External commands (in /bin):\n  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n  mkdir dir...   uname   hello [arg...]\n',
+      'External commands (in /bin):\n  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n  mkdir dir...   uname   hello [arg...]\n  grep text [file...]   wc [file...]   head [-n lines] [file]\n  hexdump [file...]\n',
     );
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('完成のイメージ（計画 24。docs/qiita-lrexos-spec.md）の hexdump と、ls -1 /bin | grep c の行（Phase 4 Step 4）', () => {
+    const machine = boot();
+    const HOME = 'lrex:/home$ ';
+    expect(run(machine, 'cd /home')).toBe(HOME);
+    expect(run(machine, 'echo Hello, LrexOS! > hello.txt')).toBe(HOME);
+    expect(run(machine, 'hexdump hello.txt')).toBe(
+      `00000000  48 65 6C 6C 6F 2C 20 4C  72 65 78 4F 53 21 0A     |Hello, LrexOS!.|\n${HOME}`,
+    );
+    expect(run(machine, 'ls -1 /bin | grep c')).toBe(`cat\ncp\nwc\n${HOME}`);
+    expect(run(machine, 'wc hello.txt readme.txt | head -n 1')).toBe(`      1       2      15 hello.txt\n${HOME}`);
     expect(machine.fs?.handles()).toEqual([]);
   });
 

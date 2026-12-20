@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * libc の C の関数のテスト（docs/syscall.md の 7 章、SC-10、SC-21、SC-30。要件 SYS-07、ERR-03）。
+ * libc の C の関数のテスト（docs/syscall.md の 7 章、SC-10、SC-21、SC-23、SC-30。要件 SYS-07、ERR-03）。
  *
  * libc のソースは、名前を libc_<名前> に変えてコンパイルしてある（tests/host/libc_names.h）。lrx_syscall は、この
  * ファイルのテスト用の関数に差し替える: 渡された引数のブロックを記録し、決めておいた結果を順に返す。
@@ -438,6 +438,117 @@ TEST(memcmp_compares_bytes_as_unsigned)
     CHECK_INT(libc_memcmp("\xFF", "\x01", 1), 0xFE);
 }
 
+/* ---- 数の関数（7.2。SC-23）---- */
+
+/* lrx_format_dec の文字と戻り値が expected で、buf の NUL より後ろを変えていない */
+static int format_dec_is(unsigned long value, const char *expected)
+{
+    char   buf[14];
+    size_t size = strlen(expected);
+    int    length;
+    memset(buf, 'z', sizeof buf);
+    length = lrx_format_dec(buf, value);
+    return length == (int)size && memcmp(buf, expected, size + 1) == 0 && buf[size + 1] == 'z' && buf[13] == 'z';
+}
+
+TEST(format_dec_writes_the_digits_without_leading_zeros)
+{
+    CHECK(format_dec_is(0, "0"));
+    CHECK(format_dec_is(9, "9"));
+    CHECK(format_dec_is(10, "10"));
+    CHECK(format_dec_is(100, "100"));
+    CHECK(format_dec_is(65535UL, "65535"));
+    CHECK(format_dec_is(65536UL, "65536"));
+    CHECK(format_dec_is(1000000UL, "1000000"));
+    CHECK(format_dec_is(9999999UL, "9999999"));
+    CHECK(format_dec_is(10000000UL, "10000000"));
+    CHECK(format_dec_is(999999999UL, "999999999"));
+    CHECK(format_dec_is(1000000000UL, "1000000000"));
+    CHECK(format_dec_is(1048656UL, "1048656"));
+    CHECK(format_dec_is(4000000000UL, "4000000000"));
+    CHECK(format_dec_is(4294967295UL, "4294967295"));
+}
+
+/* lrx_format_hex の文字が expected で、buf の NUL より後ろを変えていない */
+static int format_hex_is(unsigned long value, int digits, const char *expected)
+{
+    char   buf[11];
+    size_t size = strlen(expected);
+    memset(buf, 'z', sizeof buf);
+    lrx_format_hex(buf, value, digits);
+    return memcmp(buf, expected, size + 1) == 0 && buf[size + 1] == 'z' && buf[10] == 'z';
+}
+
+TEST(format_hex_writes_the_low_digits_in_upper_case_with_zeros)
+{
+    CHECK(format_hex_is(0xABUL, 1, "B"));
+    CHECK(format_hex_is(0x0UL, 1, "0"));
+    CHECK(format_hex_is(0x0FUL, 2, "0F"));
+    CHECK(format_hex_is(0xABUL, 2, "AB"));
+    CHECK(format_hex_is(0x7EUL, 2, "7E"));
+    CHECK(format_hex_is(0x12345UL, 4, "2345"));
+    CHECK(format_hex_is(0x0UL, 8, "00000000"));
+    CHECK(format_hex_is(0x1FUL, 8, "0000001F"));
+    CHECK(format_hex_is(0x12345678UL, 8, "12345678"));
+    CHECK(format_hex_is(0xABCDEF09UL, 8, "ABCDEF09"));
+    CHECK(format_hex_is(0xFFFFFFFFUL, 8, "FFFFFFFF"));
+    CHECK(format_hex_is(0x9ABUL, 3, "9AB"));
+}
+
+TEST(format_hex_writes_an_empty_text_out_of_range)
+{
+    CHECK(format_hex_is(0x12UL, 0, ""));
+    CHECK(format_hex_is(0x12UL, 9, ""));
+    CHECK(format_hex_is(0x12UL, -1, ""));
+    CHECK(format_hex_is(0x12UL, 256, ""));
+}
+
+/* lrx_parse_dec の結果。成功なら値、失敗なら戻り値を返す。失敗で *value が変わらないことも確かめる */
+static long parse(const char *s, unsigned int max)
+{
+    unsigned int value  = 54321u;
+    int          result = lrx_parse_dec(s, max, &value);
+    if (result != 0) {
+        CHECK_INT(value, 54321u);
+        return result;
+    }
+    return (long)value;
+}
+
+TEST(parse_dec_reads_digits_up_to_max)
+{
+    CHECK_INT(parse("0", 0), 0);
+    CHECK_INT(parse("00", 0), 0);
+    CHECK_INT(parse("1", 0), -EINVAL);
+    CHECK_INT(parse("10", 32767u), 10);
+    CHECK_INT(parse("007", 32767u), 7);
+    CHECK_INT(parse("32767", 32767u), 32767);
+    CHECK_INT(parse("032767", 32767u), 32767);
+    CHECK_INT(parse("32768", 32767u), -EINVAL);
+    CHECK_INT(parse("65535", 65535u), 65535);
+    CHECK_INT(parse("65536", 65535u), -EINVAL);
+    CHECK_INT(parse("65537", 65535u), -EINVAL);
+    CHECK_INT(parse("0000000000000000000000000001", 1), 1);
+}
+
+TEST(parse_dec_rejects_other_text_without_changing_the_value)
+{
+    CHECK_INT(parse("", 65535u), -EINVAL);
+    CHECK_INT(parse("-1", 65535u), -EINVAL);
+    CHECK_INT(parse("+1", 65535u), -EINVAL);
+    CHECK_INT(parse(" 1", 65535u), -EINVAL);
+    CHECK_INT(parse("1 ", 65535u), -EINVAL);
+    CHECK_INT(parse("1x", 65535u), -EINVAL);
+    CHECK_INT(parse("/", 65535u), -EINVAL);
+    CHECK_INT(parse(":", 65535u), -EINVAL);
+    CHECK_INT(parse("1\xB1", 65535u), -EINVAL);
+    /* あふれて小さな値にならない（16 ビットで 0・1、32 ビットで 0・1 になる値と、とても長い並び） */
+    CHECK_INT(parse("4294967296", 65535u), -EINVAL);
+    CHECK_INT(parse("4294967297", 65535u), -EINVAL);
+    CHECK_INT(parse("99999999999999999999999999999999", 65535u), -EINVAL);
+    CHECK_INT(parse("10000000000000000000000000000000", 65535u), -EINVAL);
+}
+
 int main(void)
 {
     RUN(wrappers_build_the_block_and_return_the_result_as_is);
@@ -463,5 +574,10 @@ int main(void)
     RUN(memcpy_copies_n_bytes_and_returns_dst);
     RUN(memset_fills_with_the_byte_and_returns_s);
     RUN(memcmp_compares_bytes_as_unsigned);
+    RUN(format_dec_writes_the_digits_without_leading_zeros);
+    RUN(format_hex_writes_the_low_digits_in_upper_case_with_zeros);
+    RUN(format_hex_writes_an_empty_text_out_of_range);
+    RUN(parse_dec_reads_digits_up_to_max);
+    RUN(parse_dec_rejects_other_text_without_changing_the_value);
     return test_finish("test_libc");
 }

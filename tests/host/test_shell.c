@@ -43,6 +43,8 @@
     "External commands (in /bin):\r\n"                     \
     "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\r\n" \
     "  mkdir dir...   uname   hello [arg...]\r\n"                \
+    "  grep text [file...]   wc [file...]   head [-n lines] [file]\r\n" \
+    "  hexdump [file...]\r\n"                                \
     "Redirection and pipes:\r\n"                           \
     "  command < file   command > file   command >> file\r\n" \
     "  command | command\r\n"
@@ -57,6 +59,8 @@
     "External commands (in /bin):\n"                     \
     "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n" \
     "  mkdir dir...   uname   hello [arg...]\n"                \
+    "  grep text [file...]   wc [file...]   head [-n lines] [file]\n" \
+    "  hexdump [file...]\n"                                \
     "Redirection and pipes:\n"                             \
     "  command < file   command > file   command >> file\n" \
     "  command | command\n"

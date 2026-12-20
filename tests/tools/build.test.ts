@@ -318,7 +318,7 @@ function names(directory: string): string[] {
 }
 
 /** make apps が作るアプリ（apps/hello と commands/ の外部コマンド。名前の順） */
-const APPS = ['cat', 'cp', 'hello', 'ls', 'mkdir', 'rm', 'uname'];
+const APPS = ['cat', 'cp', 'grep', 'head', 'hello', 'hexdump', 'ls', 'mkdir', 'rm', 'uname', 'wc'];
 
 /** 計画 16.3 の例（argc と argv を使わないので、warning 85 が出る）。 */
 const PLAN_EXAMPLE = '#include <stdio.h>\nint main(int argc, char **argv)\n{\n    puts("Hello, LrexOS!");\n    return 0;\n}\n';

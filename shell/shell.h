@@ -38,12 +38,21 @@ const char *parse_error_text(uint8_t error);
 
 /* ---- 組み込みコマンド（shell/builtins.c。要件 CMD-01）---- */
 
-/* 最初の引数が組み込みコマンドなら、実行して 1 を返す。違えば、何もせずに 0 を返す。 */
-uint8_t builtin_run(const shell_command_t *command);
+/* builtin_run の、組み込みコマンドでないときの値（0 と負のエラー番号と重ならない） */
+#define BUILTIN_NONE 1
+/*
+ * 最初の引数が組み込みコマンドなら、実行して、0（成功）か負のエラー番号を返す（文は出さない）。
+ * 違えば、何もせずに BUILTIN_NONE を返す。
+ */
+int16_t builtin_run(const shell_command_t *command);
 
-/* ---- 入力の繰り返し（shell/shell.c）---- */
+/* ---- 出力と入力の繰り返し（shell/shell.c。docs/architecture.md の AD-26）---- */
 
+/* NUL で終わる文字列を、FD に全部書く（短く書けたら残りを書く）。0 か、負のエラー番号を返す。 */
+int16_t shell_write(uint16_t fd, const char *s);
+/* 「<name>: <text>」と改行を FD 2 に書く（要件 SH-05）。FD 2 への書き込みの誤りは、出す場所が無いので見ない。 */
+void    shell_error(const char *name, const char *text);
 /* プロンプトを出し、行を受けて実行することを繰り返す。戻らない。 */
-void shell_run(void);
+void    shell_run(void);
 
 #endif

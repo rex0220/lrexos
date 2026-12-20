@@ -2,8 +2,8 @@
 /*
  * 常駐シェル: 入力の繰り返しと、コマンドの実行（docs/architecture.md の 3.2。要件 BOOT-03、SH-01〜SH-05）。
  *
- * Phase 1 には、FD とファイルがまだ無い。リダイレクトと外部コマンドは、仮の動きにしてある
- * （docs/architecture.md の 3.2「コマンドの実行（Phase 1）」）。
+ * リダイレクトと外部コマンドは、まだ仮の動き（docs/architecture.md の 3.2「コマンドの実行（Phase 1〜3）」）。
+ * コマンドの出力は FD 1、エラーの文は FD 2 に書く。プロンプトは tty に直接書く（AD-26）。
  */
 #include "shell.h"
 
@@ -12,13 +12,27 @@
 static char            line[K_LINE_MAX + 1];
 static shell_command_t command;
 
-/* 「<コマンド名>: <エラーの文>」と改行を出す（要件 SH-05、ERR-03）。 */
-static void put_error(int16_t error)
+int16_t shell_write(uint16_t fd, const char *s)
 {
-    tty_puts(command.argv[0]);
-    tty_puts(": ");
-    tty_puts(k_strerror(error));
-    tty_puts("\n");
+    uint16_t length = k_strlen(s);
+    while (length != 0) {
+        /* 長さ 1 以上の k_write は 0 を返さない（docs/syscall.md の 3.5） */
+        int16_t written = k_write(fd, (const uint8_t *)s, length);
+        if (written < 0) {
+            return written;
+        }
+        s += written;
+        length -= (uint16_t)written;
+    }
+    return 0;
+}
+
+void shell_error(const char *name, const char *text)
+{
+    (void)shell_write(2, name);
+    (void)shell_write(2, ": ");
+    (void)shell_write(2, text);
+    (void)shell_write(2, "\n");
 }
 
 /*
@@ -39,15 +53,15 @@ static void execute(void)
 
     /* リダイレクトを開くのは、コマンドを探すより先（Phase 4 で足す。それまでは ENOSYS） */
     if (command.input != 0 || command.output != 0) {
-        put_error(-ENOSYS);
-        return;
+        status = -ENOSYS;
+    } else {
+        status = builtin_run(&command);
+        if (status == BUILTIN_NONE) {
+            status = run_external();
+        }
     }
-    if (builtin_run(&command)) {
-        return;
-    }
-    status = run_external();
     if (status < 0) {
-        put_error(status);
+        shell_error(command.argv[0], k_strerror(status));
     }
 }
 
@@ -56,16 +70,16 @@ void shell_run(void)
     for (;;) {
         uint8_t error;
 
-        /* カレントディレクトリは Phase 2 で足す。それまでは、いつも / とする。 */
-        tty_puts("lrex:/$ ");
+        /* lrex:<カレントディレクトリ>$ （要件 BOOT-03） */
+        tty_puts("lrex:");
+        tty_puts(path_cwd);
+        tty_puts("$ ");
         if (tty_read_line(line) < 0) {
             continue; /* Ctrl-C: 行を捨てて、新しいプロンプトへ */
         }
         error = parse_line(line, &command);
         if (error != PARSE_OK) {
-            tty_puts("lrex: ");
-            tty_puts(parse_error_text(error));
-            tty_puts("\n");
+            shell_error("lrex", parse_error_text(error));
             continue;
         }
         if (command.argc != 0) {

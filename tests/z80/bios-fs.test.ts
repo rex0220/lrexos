@@ -5,8 +5,8 @@
 // 相手は 2 つ: 本物の HostFS（lrexos モードのボード）と、答えを決められる試験用の HostFS（cpm モードのボード）。
 import { HOST_FS_MAX_FILE_BYTES } from '@z80-lens/hostfs';
 import { describe, expect, it } from 'vitest';
-import { BUF, Bios, GUARD, O, RECORD, TYPE, errno, pattern, real, scripted } from './bios';
-import { LrexMachine, PROMPT, banner, lf } from './machine';
+import { BUF, Bios, GUARD, O, RECORD, ScriptedHostFs, TYPE, errno, pattern, real, scripted } from './bios';
+import { CALL_IX, LrexMachine, PROMPT, banner, lf } from './machine';
 
 /** HostFS のコマンドの番号（docs/hostfs-protocol.md の 4.1）。 */
 const CMD = { OPEN: 0x03, CLOSE: 0x04, READ: 0x05, WRITE: 0x06, STAT: 0x08, READDIR: 0x0E } as const;
@@ -459,5 +459,73 @@ describe('接続と reboot（docs/bios.md の 6.2、BD-05。要件 BOOT-04）', 
     expect(bios.connect()).toEqual({ value: 0, version: 1 });
     expect(machine.fs?.handles()).toEqual([]);
     expect(machine.line('echo ok')).toBe(`echo ok\nok\n${PROMPT}`);
+  });
+});
+
+describe('テストの土台そのもの（docs/architecture.md の 6.1）', () => {
+  it('call: 呼ばれた側が IX を保たなければ、失敗にする（docs/abi-z80.md の 2.2）', () => {
+    const { machine } = real();
+    // _hostfs_data_in の入口を「LD IX,0; RET」に置き換える
+    machine.board.memory.load(machine.symbol('_hostfs_data_in'), [0xDD, 0x21, 0x00, 0x00, 0xC9]);
+    expect(() => machine.call('_hostfs_data_in')).toThrow(`IX 0x0000, not 0x${CALL_IX.toString(16).toUpperCase()}`);
+  });
+
+  it('call: スタックの引数を取り除く数が違えば、失敗にする', () => {
+    const { machine } = real();
+    // k_close は引数が HL だけ。スタックに 2 バイト余計に置くと、戻った SP が合わない
+    expect(() => machine.call('_k_close', { hl: 9, stack: [[0, 0]] })).toThrow('check the arguments on the stack');
+  });
+
+  it('call: 上限の T ステートを越えて戻ったら、失敗にする', () => {
+    const { machine } = real();
+    expect(() => machine.call('_hostfs_data_in', {}, { limit: 1 })).toThrow('did not return within 1 T-states');
+    // 1 命令で上限を越えて戻る（RET は 10 T）。戻っても失敗にする
+    const ret = real().machine;
+    ret.board.memory.load(ret.symbol('_hostfs_data_in'), [0xC9]);
+    expect(() => ret.call('_hostfs_data_in', {}, { limit: 5 })).toThrow('did not return within 5 T-states (10)');
+    // 上限の中なら通る（失敗した call は CPU を戻さないので、新しいボードで）
+    expect(real().machine.call('_hostfs_data_in', {}, { limit: 1000 }).tStates).toBeLessThanOrEqual(1000);
+  });
+
+  it('call: コンソールへの出力は、許したときだけ通る', () => {
+    const { machine } = real();
+    machine.poke(BUF, ascii('ok\n'));
+    expect(() => machine.call('_k_write', { hl: 1, de: BUF, stack: [[3, 0]] })).toThrow('wrote to the console');
+  });
+
+  it('試験用の HostFS: GET_VERSION の前に入力が残っていたら PROTOCOL（RESET は通る）', () => {
+    const device = new ScriptedHostFs(7);
+    device.write(0x42, 0x01);
+    device.write(0x40, 0x02); // GET_VERSION
+    expect([device.read(0x40), device.read(0x41)]).toEqual([0x01, 0x80]);
+    expect([0x46, 0x47, 0x48, 0x49].map((port) => device.read(port))).toEqual([0, 0, 0, 0]); // ARGUMENT は変えない
+    device.write(0x42, 0x01);
+    device.write(0x40, 0x01); // RESET
+    expect([device.read(0x40), device.read(0x41)]).toEqual([0x00, 0x00]);
+    device.write(0x40, 0x02);
+    expect([device.read(0x40), device.read(0x46)]).toEqual([0x00, 7]);
+  });
+
+  it('試験用の HostFS: 257 バイト目からは捨てて、次のコマンドを PROTOCOL にする（replies を使わない）', () => {
+    const device = new ScriptedHostFs();
+    /** LENGTH を置き、入力を送って、WRITE を書く（本物でも通る組み合わせ: LENGTH は 1〜256 で、入力の数と同じ）。 */
+    const write = (count: number, length = count) => {
+      device.write(0x44, length & 0xFF);
+      device.write(0x45, length >> 8);
+      for (let index = 0; index < count; index++) {
+        device.write(0x42, index & 0xFF);
+      }
+      device.write(0x40, CMD.WRITE);
+    };
+    device.replies.push({ status: 0x00, length: 5 });
+    write(256); // ちょうど 256 バイトは、あふれではない
+    expect([device.read(0x40), device.read(0x44)]).toEqual([0x00, 5]);
+    expect(device.commands.at(-1)?.input.length).toBe(256);
+    device.replies.push({ status: 0x00, length: 9 });
+    write(257, 256);
+    expect([device.read(0x40), device.read(0x41), device.read(0x44)]).toEqual([0x01, 0x80, 0]);
+    expect(device.replies.length).toBe(1);
+    write(1); // 印は 1 回で消える
+    expect([device.read(0x40), device.read(0x44)]).toEqual([0x00, 9]);
   });
 });

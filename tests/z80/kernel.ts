@@ -46,7 +46,7 @@ export class Kernel {
     return decoder.decode(Uint8Array.from(end < 0 ? bytes : bytes.slice(0, end)));
   }
 
-  /** カレントディレクトリ（path_cwd）を置き換える（cd は Phase 2 Step 4）。 */
+  /** カレントディレクトリ（path_cwd）を、シェルの cd を通さずに置き換える。 */
   setCwd(path: string): void {
     this.machine.poke(this.machine.symbol('_path_cwd'), [...encoder.encode(path), 0]);
   }

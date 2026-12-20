@@ -99,6 +99,8 @@ export interface RunResult {
  * ここに置いたブレークポイントで止めるので、中身は実行しない。
  */
 export const CALL_RETURN = 0x0100;
+/** 関数を直接呼ぶときに IX に置く値。呼ばれた側は IX を保つ（docs/abi-z80.md の 2.2）ので、戻ったときも同じはず。 */
+export const CALL_IX = 0x5AA5;
 
 /** 関数を直接呼ぶときの引数の置き場所（docs/abi-z80.md の 2.2。__sdcccall(1)）。 */
 export interface CallArgs {
@@ -238,9 +240,9 @@ export class LrexMachine {
   /**
    * OS が入力を待っている間に、.noi の名前の関数を直接呼ぶ（docs/architecture.md の 6.1）。
    * 引数は args の置き場所に置き、スタックは待っている OS の SP の下を使う。戻り先は CALL_RETURN。
-   * 戻ったら、SP が呼ぶ前の位置（スタックの引数を取り除いた位置）であることを確かめ、CPU のレジスタを
-   * 呼ぶ前の状態に戻す（OS は入力を待ち続ける）。メモリと HostFS の変化は残る。
-   * 関数が出力したり（options.console のときを除く）、止まったり、limit の T ステートで戻らなかったりしたら、
+   * 戻ったら、SP が呼ぶ前の位置（スタックの引数を取り除いた位置）で、IX が呼ぶ前の値（CALL_IX）のままである
+   * ことを確かめ、CPU のレジスタを呼ぶ前の状態に戻す（OS は入力を待ち続ける）。メモリと HostFS の変化は残る。
+   * 関数が出力したり（options.console のときを除く）、止まったり、limit の T ステートの中で戻らなかったりしたら、
    * 失敗にする。
    */
   call(name: string, args: CallArgs = {}, options: CallOptions = {}): CallResult {
@@ -268,20 +270,25 @@ export class LrexMachine {
       L: hl & 0xFF,
       D: (de >> 8) & 0xFF,
       E: de & 0xFF,
+      IX: CALL_IX,
       PC: this.symbol(name),
       SP: sp,
     });
 
     const breakpoints = new Set([CALL_RETURN]);
-    const step = this.trackStack ? { maxSteps: 1 } : { maxTStates: SLICE };
     let tStates = 0;
     let text = '';
     while (cpu.pc !== CALL_RETURN) {
       if (tStates >= limit) {
         throw new Error(`${name} did not return within ${limit} T-states`);
       }
+      // 1 回の実行は、上限の残りまで（1 命令の途中では止まらないので、越えた分は下で確かめる）
+      const step = this.trackStack ? { maxSteps: 1 } : { maxTStates: Math.min(SLICE, limit - tStates) };
       const summary = runBatch(this.board, { ...step, breakpoints });
       tStates += summary.tStates;
+      if (tStates > limit) {
+        throw new Error(`${name} did not return within ${limit} T-states (${tStates})`);
+      }
       if (this.trackStack && summary.steps > 0) {
         this.noteSp(cpu.getState().SP);
       }
@@ -302,6 +309,9 @@ export class LrexMachine {
       throw new Error(
         `${name} returned with SP 0x${hex(state.SP, 4)}, not 0x${hex(saved.SP, 4)}: check the arguments on the stack`,
       );
+    }
+    if (state.IX !== CALL_IX) {
+      throw new Error(`${name} returned with IX 0x${hex(state.IX, 4)}, not 0x${hex(CALL_IX, 4)}: IX must be preserved`);
     }
     cpu.setState(saved);
     const result = (state.D << 8) | state.E;

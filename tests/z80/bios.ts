@@ -196,6 +196,9 @@ export interface CommandRecord {
  * 答えを決められる、試験用の HostFS（0x40〜0x4F。docs/hostfs-protocol.md の 2 章のポートとレジスタ）。
  * RESET と GET_VERSION には、本物と同じに答える（版は決められる）。ほかのコマンドには、replies を順に使って
  * 答える（尽きたら、成功だけを返す）。中身のファイルは持たない。
+ * 入力の決まりのうち、次の 2 つだけを本物と同じに確かめる（3.1・4.0。docs/bios.md の 9 章）: 257 バイト目からは
+ * 捨てて、次のコマンド（RESET を除く）を PROTOCOL にする。GET_VERSION の前に入力が残っていたら PROTOCOL。
+ * どちらも replies を使わない。LENGTH と入力のバイト数の一致は確かめない（本物の HostFS とのテストで確かめる）。
  */
 export class ScriptedHostFs implements IODevice {
   readonly replies: Reply[] = [];
@@ -212,6 +215,7 @@ export class ScriptedHostFs implements IODevice {
   private length = 0x0000;
   private readonly argument = [0, 0, 0, 0];
   private input: number[] = [];
+  private inputOverflow = false;
   private output: readonly number[] = [];
   private position = 0;
 
@@ -253,7 +257,11 @@ export class ScriptedHostFs implements IODevice {
         this.execute(value);
         break;
       case 0x42:
-        this.input.push(value);
+        if (this.input.length < 256) {
+          this.input.push(value);
+        } else {
+          this.inputOverflow = true;
+        }
         break;
       case 0x43:
         this.handle = value;
@@ -295,9 +303,19 @@ export class ScriptedHostFs implements IODevice {
       argument: [...this.argument],
       input: this.input,
     });
+    const input = this.input;
+    const overflow = this.inputOverflow;
     this.input = [];
+    this.inputOverflow = false;
     this.output = [];
     this.position = 0;
+    if (command !== 0x01 && (overflow || (command === 0x02 && input.length > 0))) {
+      // PROTOCOL: LENGTH は 0、出力は空。HANDLE と ARGUMENT は変えない（docs/hostfs-protocol.md の 2.2）
+      this.status = 0x01;
+      this.error = 0x80;
+      this.length = 0;
+      return;
+    }
     if (command === 0x01) {
       this.status = 0x00;
       this.error = 0x00;

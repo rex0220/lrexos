@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 2（v0.2.0）の途中**（2026-12-19 に着手。Phase 1 は、タグ `v0.1.0`）。Z80-Lens の側（Stage 4a のステップ 0〜4: 履歴の分岐の禁止 → `src/hostfs/` → HostFS のデバイス → lrexos モード）は、2026-12-20 にコミットした（`f9db07f`。設計と計画は Z80-Lens の `docs/architecture.md` の「Stage 4a」の節）。いまは lrexos の側（`z80-lens.ref` の更新とテストのボードの lrexos モード化 → `bios_fs_*` と転送 → `fs/path.c`・FD の表と `/dev` の表 → `cd`・`pwd`。`docs/architecture.md` の 10 章）。lrexos の側には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`echo`・`reboot`）・`bios_fs_*`・パスの解決・FD の表とファイルの API（`k_*`）がある。`cd`・`pwd`、リダイレクト、外部コマンドは、まだ無い（Phase 2〜4）。段階が進んだら、この行を直す。
+- **今の段階: Phase 2（v0.2.0）の途中**（2026-12-19 に着手。Phase 1 は、タグ `v0.1.0`）。Z80-Lens の側（Stage 4a のステップ 0〜4: 履歴の分岐の禁止 → `src/hostfs/` → HostFS のデバイス → lrexos モード）は、2026-12-20 にコミットした（`f9db07f`。設計と計画は Z80-Lens の `docs/architecture.md` の「Stage 4a」の節）。lrexos の側（`z80-lens.ref` の更新とテストのボードの lrexos モード化 → `bios_fs_*` と転送 → `fs/path.c`・FD の表と `/dev` の表 → `cd`・`pwd`。`docs/architecture.md` の 10 章）も、実装を終えた。いまは、Codex のコードレビューの段。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2）・`bios_fs_*`・パスの解決・FD の表とファイルの API（`k_*`）がある。リダイレクトと外部コマンドは、まだ無い（Phase 3〜4）。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図

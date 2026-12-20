@@ -37,12 +37,15 @@ function tracked(devices: ConstructorParameters<typeof LrexMachine>[0] = {}): Lr
   return new LrexMachine({ ...devices, trackStack: true });
 }
 
-/** Phase 1 のシェルの場面（名前と、すること）。 */
+/** シェルの場面（名前と、すること）。cd の場面は、/ に戻って終わる（くり返しても同じ深さにする）。 */
 const SCENES: readonly (readonly [string, (machine: LrexMachine) => void])[] = [
   ['idle (waiting for input)', (machine) => void machine.type('')],
   ['line editing (BS, DEL, TAB, 130 chars)', (machine) => void machine.type(`abc\x08\x7F\tdef${'x'.repeat(130)}\r`)],
   ['empty line', (machine) => void machine.line('')],
   ['help', (machine) => void machine.line('help')],
+  ['pwd', (machine) => void machine.line('pwd')],
+  ['cd /dev and back', (machine) => { machine.line('cd /dev'); machine.line('cd ..'); }],
+  ['cd (HostFS error)', (machine) => void machine.line('cd /nosuch')],
   ['echo (16 arguments)', (machine) => void machine.line('echo 1 2 3 4 5 6 7 8 9 a b c d e f')],
   ['echo (127 characters, quotes)', (machine) => void machine.line(`echo "${'x'.repeat(60)}" '${'y'.repeat(57)}'`)],
   ['unknown command', (machine) => void machine.line('nosuch')],
@@ -153,6 +156,11 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       ['k_open (relative, 127-byte result)', () => { k.setCwd(deep); fd = k.open('c', O.WRITE | O.CREATE); }],
       ['k_write (file, 512 B)', () => void k.write(fd, 512)],
       ['k_close (file)', () => void k.close(fd)],
+      ['cd + pwd (HostFS, 125-byte path)', () => {
+        machine.line('cd ..');
+        machine.line(`cd ${'b'.repeat(60)}`);
+        machine.line('pwd');
+      }],
       ['k_open + k_read (file, 512 B)', () => { k.setCwd('/'); fd = k.open('f', O.READ); k.read(fd, 512); k.close(fd); }],
       ['k_write (tty, FD 1)', () => { machine.poke(BUF, [0x6F, 0x6B, 0x0A]); k.write(1, 3); }],
       ['k_stat (HostFS, /dev, /)', () => { k.stat('/f'); k.stat('/dev/tty'); k.stat('/'); }],

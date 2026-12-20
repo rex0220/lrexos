@@ -548,6 +548,11 @@ uint8_t bios_dip_read(void)
 
 int16_t bios_fs_connect(uint16_t *version)
 {
+    /*
+     * 本物の接続は RESET を送り、HostFS のハンドルをすべて閉じる（docs/bios.md の 6.2。reboot で、CLOSE に
+     * 失敗して残ったハンドルも閉じる。docs/syscall.md の SC-17）。ファイルの木はそのまま残す。
+     */
+    memset(handles, 0, sizeof handles);
     *version = storage_version;
     return storage_status;
 }
@@ -638,7 +643,7 @@ int16_t bios_fs_write(uint8_t handle, const uint8_t *buf, uint16_t len)
     fs_node_t   *node;
     size_t       count = len;
     size_t       room;
-    size_t       end;
+    size_t       pos;
     int16_t      result;
 
     if (!fs_enter(BIOS_TEST_FS_WRITE, &result)) {
@@ -649,14 +654,16 @@ int16_t bios_fs_write(uint8_t handle, const uint8_t *buf, uint16_t len)
         return -EBADF;
     }
     node = &nodes[h->node];
-    if ((h->mode & BIOS_O_APPEND) != 0) {
-        h->pos = node->size;
-    }
-    room = BIOS_TEST_FS_FILE_MAX - h->pos;
+    /*
+     * 書く位置（APPEND は、いつも末尾）。書けたときだけ、ハンドルの位置を進める（失敗したコマンドは、ハンドルの表を
+     * 変えない。docs/hostfs-protocol.md。Z80-Lens の src/hostfs と同じ）。
+     */
+    pos = (h->mode & BIOS_O_APPEND) != 0 ? node->size : h->pos;
+    room = BIOS_TEST_FS_FILE_MAX - pos;
     if (fs_capacity < fs_used_bytes()) {
         room = 0;
-    } else if (room > fs_capacity - fs_used_bytes() + (node->size - h->pos)) {
-        room = fs_capacity - fs_used_bytes() + (node->size - h->pos);
+    } else if (room > fs_capacity - fs_used_bytes() + (node->size - pos)) {
+        room = fs_capacity - fs_used_bytes() + (node->size - pos);
     }
     if (count > room) {
         count = room;
@@ -667,11 +674,10 @@ int16_t bios_fs_write(uint8_t handle, const uint8_t *buf, uint16_t len)
     if (count == 0) {
         return -ENOSPC;
     }
-    memcpy(node->data + h->pos, buf, count);
-    h->pos += count;
-    end = h->pos;
-    if (end > node->size) {
-        node->size = end;
+    memcpy(node->data + pos, buf, count);
+    h->pos = pos + count;
+    if (h->pos > node->size) {
+        node->size = h->pos;
     }
     return (int16_t)count;
 }

@@ -364,34 +364,57 @@ TEST(read_write_order)
 
 TEST(open_flags)
 {
+    /*
+     * 3.2 の表から書き出した、通る組み合わせ（R=0x01 W=0x02 C=0x04 T=0x08 A=0x10）: R だけ、W に C・T・A の
+     * どれか（無しを含む）、R と W に C・T・A のどれか。ほかの 15 個は EINVAL（R も W も無い、W 無しの C・T・A）。
+     */
+    static const unsigned valid[] = {
+        0x01,
+        0x02, 0x06, 0x0A, 0x0E, 0x12, 0x16, 0x1A, 0x1E,
+        0x03, 0x07, 0x0B, 0x0F, 0x13, 0x17, 0x1B, 0x1F,
+    };
     unsigned flags;
+    int      valid_count = 0;
 
     start();
+    bios_test_fs_put("/f", "abc", 3);
     /* 下位 5 ビットのすべての組み合わせ */
     for (flags = 0; flags < 0x20; flags++) {
-        int invalid = (flags & (O_READ | O_WRITE)) == 0 ||
-                      ((flags & (O_CREATE | O_TRUNC | O_APPEND)) != 0 && (flags & O_WRITE) == 0);
-        int16_t result = k_open("/dev/null", (uint16_t)flags);
-        if (invalid) {
+        int     ok = 0;
+        size_t  i;
+        int16_t result;
+        for (i = 0; i < sizeof valid / sizeof valid[0]; i++) {
+            ok |= valid[i] == flags;
+        }
+        valid_count += ok;
+        result = k_open("/dev/null", (uint16_t)flags);
+        if (!ok) {
             CHECK_INT(result, -EINVAL);
         } else {
             CHECK_INT(result, 3); /* デバイスでは、作る・空にする・追記を無視する */
             CHECK_INT(k_close(3), 0);
         }
         /* ファイルでも、HostFS に渡す前に同じに断る */
-        result = k_open("/f", (uint16_t)flags);
-        if (invalid) {
+        result = k_open("/f", (uint16_t)flags); /* ある */
+        if (!ok) {
+            CHECK_INT(result, -EINVAL);
+        } else {
+            CHECK_INT(result, 3);
+            CHECK_INT(k_close(3), 0);
+        }
+        result = k_open("/m", (uint16_t)flags); /* 無い */
+        if (!ok) {
             CHECK_INT(result, -EINVAL);
         } else if ((flags & O_CREATE) != 0) {
             CHECK_INT(result, 3);
             CHECK_INT(k_close(3), 0);
+            CHECK_INT(k_unlink("/m"), 0);
         } else {
-            CHECK(result == 3 || result == -ENOENT);
-            if (result == 3) {
-                CHECK_INT(k_close(3), 0);
-            }
+            CHECK_INT(result, -ENOENT);
         }
     }
+    CHECK_INT(valid_count, 17);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
     /* ビット 5〜15 が 0 でない */
     CHECK_INT(k_open("/dev/null", O_READ | 0x20), -EINVAL);
     CHECK_INT(k_open("/dev/null", O_READ | 0x0100), -EINVAL);
@@ -767,6 +790,78 @@ TEST(close_frees_fd)
     CHECK_INT(k_open("/dev/null", O_READ), 3);
 }
 
+/*
+ * SC-17 の例外: CLOSE が EIO で終わると、HostFS にハンドルが残り、同じファイルの操作を止める（要件 FS-09）。
+ * 読み手なら読む open だけが通り、書き手なら、どれも EBUSY。次の起動の接続（RESET）で、どちらも閉じる。
+ */
+TEST(leftover_handles_after_a_failed_close)
+{
+    uint16_t             version;
+    uint8_t              buf[4];
+    size_t               length;
+    const unsigned char *stored;
+
+    start();
+    bios_test_fs_put("/r", "rrr", 3);
+    bios_test_fs_put("/w", "www", 3);
+    /* 読み手が残る */
+    CHECK_INT(k_open("/r", O_READ), 3);
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 0, -EIO);
+    CHECK_INT(k_close(3), -EIO);
+    CHECK_INT(k_open("/r", O_READ), 3);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(k_open("/r", O_WRITE), -EBUSY);
+    CHECK_INT(k_open("/r", O_READ | O_WRITE), -EBUSY);
+    CHECK_INT(k_open("/r", O_WRITE | O_APPEND), -EBUSY);
+    CHECK_INT(k_unlink("/r"), -EBUSY);
+    /* 書き手が残る */
+    CHECK_INT(k_open("/w", O_WRITE), 3);
+    CHECK_INT(write_text(3, "W"), 1);
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 0, -EIO);
+    CHECK_INT(k_close(3), -EIO);
+    CHECK_INT(k_open("/w", O_READ), -EBUSY);
+    CHECK_INT(k_open("/w", O_WRITE), -EBUSY);
+    CHECK_INT(k_open("/w", O_WRITE | O_CREATE | O_TRUNC), -EBUSY);
+    CHECK_INT(k_unlink("/w"), -EBUSY);
+    CHECK_INT(bios_test_fs_open_handles(), 2);
+    /* 起動のやり直し（kmain と同じ順: 接続 → FD の初期化）。ハンドルは閉じ、中身は残る */
+    CHECK_INT(bios_fs_connect(&version), 0);
+    k_fd_init();
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(k_open("/w", O_READ), 3);
+    CHECK_INT(k_read(3, buf, 4), 3);
+    CHECK(memcmp(buf, "Www", 3) == 0);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(k_open("/r", O_WRITE), 3);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(k_unlink("/r"), 0);
+    CHECK_INT(k_unlink("/w"), 0);
+    stored = bios_test_fs_get("/w", &length);
+    CHECK(stored == NULL);
+}
+
+/* 書けなかった追記は、位置を変えない（失敗したコマンドは、ハンドルの表を変えない。hostfs-protocol.md 4.0） */
+TEST(failed_append_keeps_the_position)
+{
+    uint8_t              buf[4];
+    size_t               length;
+    const unsigned char *stored;
+
+    start();
+    bios_test_fs_put("/f", "abc", 3);
+    bios_test_fs_set_capacity(3);
+    CHECK_INT(k_open("/f", O_READ | O_WRITE | O_APPEND), 3);
+    CHECK_INT(write_text(3, "d"), -ENOSPC);
+    CHECK_INT(k_read(3, buf, 1), 1); /* 位置は 0 のまま */
+    CHECK_INT(buf[0], 'a');
+    bios_test_fs_set_capacity(4);
+    CHECK_INT(write_text(3, "d"), 1); /* 末尾に書き、位置は末尾の後へ */
+    CHECK_INT(k_read(3, buf, 1), 0);
+    CHECK_INT(k_close(3), 0);
+    stored = bios_test_fs_get("/f", &length);
+    CHECK(stored != NULL && length == 4 && memcmp(stored, "abcd", 4) == 0);
+}
+
 TEST(errors_pass_through)
 {
     uint8_t      buf[4];
@@ -815,6 +910,8 @@ int main(void)
     RUN(file_short_io);
     RUN(directories);
     RUN(close_frees_fd);
+    RUN(leftover_handles_after_a_failed_close);
+    RUN(failed_append_keeps_the_position);
     RUN(errors_pass_through);
     return test_finish("test_fs");
 }

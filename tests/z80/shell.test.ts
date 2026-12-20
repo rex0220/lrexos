@@ -1,7 +1,9 @@
-// シェルの行の解析と、組み込みコマンド（help・echo・reboot）を、Z80 で動かして確かめる。
-// （docs/architecture.md の 3.2、AD-18〜AD-20。要件 SH-02〜SH-05、CMD-01、BOOT-04、ERR-03）
+// シェルの行の解析と、組み込みコマンド（help・cd・pwd・echo・reboot）を、Z80 で動かして確かめる。
+// （docs/architecture.md の 3.2、AD-18〜AD-20、AD-26。要件 SH-02〜SH-05、CMD-01、BOOT-03、BOOT-04、ERR-03、FS-01）
 import { describe, expect, it } from 'vitest';
-import { HOSTFS_PORTS, LrexMachine, PROMPT, VersionOnlyHostFs, banner, lf } from './machine';
+import { O } from './bios';
+import { Kernel, LRX_TYPE } from './kernel';
+import { HOSTFS_PORTS, LrexMachine, PROMPT, VersionOnlyHostFs, banner, hostFsWith, lf } from './machine';
 
 /** 既定のボード（lrexos モードと本物の HostFS）の起動の表示。 */
 const BOOTED = banner('HostFS (protocol 1)');
@@ -9,10 +11,27 @@ const BOOTED = banner('HostFS (protocol 1)');
 const HELP = [
   'Built-in commands:',
   '  help            show this help',
+  '  cd [dir]        change the current directory',
+  '  pwd             print the current directory',
   '  echo [arg...]   print the arguments',
   '  reboot          restart the OS',
   '',
 ].join('\n');
+
+/** /home・/home/user・/home/readme.txt・/日本 を持つ FS（UTF-8 の名前は、ターミナルにはバイトのまま出る）。 */
+const TREE_IMAGE = JSON.stringify({
+  format: 'lrexos-fs',
+  version: 1,
+  entries: [
+    { path: '/dev', type: 'dir' },
+    { path: '/home', type: 'dir' },
+    { path: '/home/user', type: 'dir' },
+    { path: '/home/readme.txt', type: 'file', content: 'aGkK' },
+    { path: '/日本', type: 'dir' },
+  ],
+});
+
+const prompt = (cwd: string) => `lrex:${cwd}$ `;
 
 /** 1 行を打って、エコーの後に出たもの（コマンドの出力と、次のプロンプト）を返す。 */
 function run(machine: LrexMachine, text: string): string {
@@ -129,6 +148,175 @@ describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Ph
     // 無いコマンドでも、リダイレクトのエラーが先。reboot も実行しない
     expect(run(machine, 'nosuch > out')).toBe(`nosuch: Function not implemented\n${PROMPT}`);
     expect(run(machine, 'reboot > out')).toBe(`reboot: Function not implemented\n${PROMPT}`);
+  });
+});
+
+describe('cd・pwd・プロンプト（要件 CMD-01、BOOT-03、FS-01。docs/architecture.md の 3.2）', () => {
+  const tree = () => new LrexMachine({ hostFs: hostFsWith(TREE_IMAGE) });
+
+  it('起動の後は / にいる。pwd は引数を無視する', () => {
+    const machine = tree();
+    expect(run(machine, 'pwd')).toBe(`/\n${PROMPT}`);
+    expect(run(machine, 'pwd a b')).toBe(`/\n${PROMPT}`);
+  });
+
+  it('cd で移ると、プロンプトと pwd が変わる（絶対パス・相対パス・..・引数なし）', () => {
+    const machine = tree();
+    expect(run(machine, 'cd /home')).toBe(prompt('/home'));
+    expect(run(machine, 'pwd')).toBe(`/home\n${prompt('/home')}`);
+    expect(run(machine, 'cd user')).toBe(prompt('/home/user'));
+    expect(run(machine, 'cd ..')).toBe(prompt('/home'));
+    expect(run(machine, 'cd ../../..')).toBe(PROMPT);
+    expect(run(machine, 'cd //home/./user//')).toBe(prompt('/home/user'));
+    expect(run(machine, 'pwd')).toBe(`/home/user\n${prompt('/home/user')}`);
+    expect(run(machine, 'cd')).toBe(PROMPT);
+    expect(run(machine, 'cd /home nosuch /dev')).toBe(prompt('/home'));
+  });
+
+  it('移った後の相対パスは、カレントディレクトリから解決する', () => {
+    const machine = tree();
+    const k = new Kernel(machine);
+    expect(run(machine, 'cd /home')).toBe(prompt('/home'));
+    expect(k.cwd()).toBe('/home');
+    expect(k.stat('readme.txt').bytes).toEqual([LRX_TYPE.FILE, 3, 0, 0, 0]);
+    expect(k.stat('user').bytes[0]).toBe(LRX_TYPE.DIR);
+  });
+
+  it('UTF-8 の名前のディレクトリにも移れる（プロンプトには、バイトのまま出る）', () => {
+    const machine = tree();
+    const name = '\xE6\x97\xA5\xE6\x9C\xAC'; // 「日本」の UTF-8
+    expect(run(machine, `cd ${name}`)).toBe(prompt(`/${name}`));
+    expect(run(machine, 'pwd')).toBe(`/${name}\n${prompt(`/${name}`)}`);
+  });
+
+  it('移れないときは、cd: <エラーの文> を出し、カレントディレクトリを変えない', () => {
+    const machine = tree();
+    const home = prompt('/home');
+    expect(run(machine, 'cd /home')).toBe(home);
+    expect(run(machine, 'cd nosuch')).toBe(`cd: No such file or directory\n${home}`);
+    expect(run(machine, 'cd readme.txt')).toBe(`cd: Not a directory\n${home}`);
+    expect(run(machine, 'cd readme.txt/x')).toBe(`cd: Not a directory\n${home}`);
+    expect(run(machine, 'cd ""')).toBe(`cd: No such file or directory\n${home}`);
+    expect(run(machine, 'cd /dev/tty')).toBe(`cd: Not a directory\n${home}`);
+    expect(run(machine, 'cd /dev/nosuch')).toBe(`cd: No such file or directory\n${home}`);
+    expect(run(machine, 'cd /dev/tty/x')).toBe(`cd: Not a directory\n${home}`);
+    expect(run(machine, 'cd "a\tb"')).toBe(`cd: Invalid argument\n${home}`);
+    expect(run(machine, `cd ${'x'.repeat(64)}`)).toBe(`cd: File name too long\n${home}`);
+    expect(run(machine, 'pwd')).toBe(`/home\n${home}`);
+    // cd は HostFS のハンドルを残さない
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('/ と /dev は、HostFS が無くても移れる。ほかは I/O error（要件 BOOT-02）', () => {
+    const machine = new LrexMachine({ hostFs: 'none' });
+    expect(run(machine, 'cd /dev')).toBe(prompt('/dev'));
+    expect(run(machine, 'pwd')).toBe(`/dev\n${prompt('/dev')}`);
+    expect(run(machine, 'cd ..')).toBe(PROMPT);
+    expect(run(machine, 'cd /home')).toBe(`cd: I/O error\n${PROMPT}`);
+    expect(run(machine, 'cd dev')).toBe(prompt('/dev'));
+  });
+
+  it('127 バイトのカレントディレクトリ（要件 FS-02）。そこからは 1 文字の名前も足せない', () => {
+    const a63 = 'a'.repeat(63);
+    const b62 = 'b'.repeat(62);
+    const dir = `/${a63}/${b62}`;
+    expect(dir.length).toBe(127);
+    const image = JSON.stringify({
+      format: 'lrexos-fs',
+      version: 1,
+      entries: [{ path: '/dev', type: 'dir' }, { path: `/${a63}`, type: 'dir' }, { path: dir, type: 'dir' }],
+    });
+    const machine = new LrexMachine({ hostFs: hostFsWith(image) });
+    expect(run(machine, `cd ${a63}`)).toBe(prompt(`/${a63}`));
+    expect(run(machine, `cd ${b62}`)).toBe(prompt(dir));
+    expect(run(machine, 'pwd')).toBe(`${dir}\n${prompt(dir)}`);
+    expect(run(machine, 'cd x')).toBe(`cd: File name too long\n${prompt(dir)}`);
+    expect(run(machine, 'cd ..')).toBe(prompt(`/${a63}`));
+  });
+
+  it('Ctrl-C はカレントディレクトリを変えない。reboot は / に戻す（要件 BOOT-04）', () => {
+    const machine = tree();
+    expect(run(machine, 'cd /home')).toBe(prompt('/home'));
+    expect(machine.type('echo lost')).toBe('echo lost');
+    expect(machine.sendBreak()).toBe(`^C\n${prompt('/home')}`);
+    expect(run(machine, 'pwd')).toBe(`/home\n${prompt('/home')}`);
+    expect(run(machine, 'reboot')).toBe(BOOTED);
+    expect(run(machine, 'pwd')).toBe(`/\n${PROMPT}`);
+  });
+});
+
+describe('組み込みコマンドの出力の道（docs/architecture.md の AD-26）', () => {
+  /** FD を閉じて、path を書くために開き直す（空いている最小の番号に入るので、同じ番号になる）。 */
+  function fileTo(k: Kernel, fd: number, path: string): void {
+    expect(k.close(fd)).toBe(0);
+    expect(k.open(path, O.WRITE | O.CREATE | O.TRUNC)).toBe(fd);
+  }
+
+  function text(machine: LrexMachine, path: string): string {
+    const result = machine.fs?.readFile(path);
+    if (result?.ok !== true) {
+      throw new Error(`readFile(${path}) failed: ${JSON.stringify(result)}`);
+    }
+    return new TextDecoder().decode(result.value);
+  }
+
+  it('出力は FD 1 に書く（ファイルには LF のまま入り、コンソールにはプロンプトだけが出る）', () => {
+    const machine = new LrexMachine({ hostFs: hostFsWith(TREE_IMAGE) });
+    const k = new Kernel(machine);
+    fileTo(k, 1, '/out');
+    expect(run(machine, 'echo hi  "there you"')).toBe(PROMPT);
+    expect(run(machine, 'pwd')).toBe(PROMPT);
+    expect(run(machine, 'help')).toBe(PROMPT);
+    expect(run(machine, 'cd /home')).toBe(prompt('/home'));
+    expect(run(machine, 'pwd')).toBe(prompt('/home'));
+    expect(k.close(1)).toBe(0);
+    expect(text(machine, '/out')).toBe(`hi there you\n/\n${HELP}/home\n`);
+  });
+
+  it('エラーの文は FD 2 に書く（コマンドのエラー、行の誤り、無いコマンド）', () => {
+    const machine = new LrexMachine({ hostFs: hostFsWith(TREE_IMAGE) });
+    const k = new Kernel(machine);
+    fileTo(k, 2, '/err');
+    expect(run(machine, 'cd /nosuch')).toBe(PROMPT);
+    expect(run(machine, 'echo "x')).toBe(PROMPT);
+    expect(run(machine, 'nosuch')).toBe(PROMPT);
+    expect(run(machine, 'echo a > out')).toBe(PROMPT);
+    expect(k.close(2)).toBe(0);
+    expect(text(machine, '/err')).toBe(
+      'cd: No such file or directory\nlrex: unterminated quote\nnosuch: Function not implemented\n' +
+        'echo: Function not implemented\n',
+    );
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('FD 1 に書けなければ、<名前>: <エラーの文> を FD 2 に出す', () => {
+    const machine = new LrexMachine();
+    const k = new Kernel(machine);
+    expect(k.close(1)).toBe(0);
+    expect(run(machine, 'echo a')).toBe(`echo: Bad file descriptor\n${PROMPT}`);
+    expect(run(machine, 'help')).toBe(`help: Bad file descriptor\n${PROMPT}`);
+    expect(run(machine, 'pwd')).toBe(`pwd: Bad file descriptor\n${PROMPT}`);
+    expect(run(machine, 'cd /dev')).toBe(prompt('/dev')); // cd は書かない
+    // /dev/led の書き込みは Phase 4 まで（docs/architecture.md の 10 章）
+    expect(k.open('/dev/led', O.WRITE)).toBe(1);
+    expect(run(machine, 'echo 255')).toBe(`echo: Function not implemented\n${prompt('/dev')}`);
+    expect(k.close(1)).toBe(0);
+    // /dev/null は、すべてを受けて捨てる
+    expect(k.open('/dev/null', O.WRITE)).toBe(1);
+    expect(run(machine, 'echo a')).toBe(prompt('/dev'));
+    expect(run(machine, 'help')).toBe(prompt('/dev'));
+  });
+
+  it('FD 2 にも書けなければ、何も出さずに次の行へ進む', () => {
+    const machine = new LrexMachine();
+    const k = new Kernel(machine);
+    expect(k.close(1)).toBe(0);
+    expect(k.close(2)).toBe(0);
+    expect(run(machine, 'echo a')).toBe(PROMPT);
+    expect(run(machine, 'cd /nosuch')).toBe(PROMPT);
+    expect(run(machine, 'echo "x')).toBe(PROMPT);
+    expect(k.open('/dev/tty', O.WRITE)).toBe(1);
+    expect(run(machine, 'echo ok')).toBe(`ok\n${PROMPT}`);
   });
 });
 

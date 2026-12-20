@@ -25,10 +25,10 @@ LrexOS の設計とコードを、Codex に独立してレビューしてもら�
 | `docs/executable-format.md` | 実行形式 LRX とローダーの検査（判断 EF-01〜） |
 | `CLAUDE.md` | 作業の決まり |
 | `prototypes/phase0/` | Phase 0 の使い捨ての試作（技術検証の根拠。`history-guard/` に Z80-Lens への変更の試作の差分）。**Phase 1 で消した。** 中身は git の履歴にあり、`git show 3b587df:prototypes/phase0/<パス>` で読める（SDCC の出力の `obj/` は履歴に無い）。Phase 0 の節が指す試作のパスは、この履歴の中のものである |
-| `arch/`・`boards/`・`kernel/`・`shell/`・`include/` | OS のソース（Phase 1 から）。`kernel/`・`shell/`・`include/` が共通の部分 |
+| `arch/`・`boards/`・`kernel/`・`fs/`・`shell/`・`include/` | OS のソース（Phase 1 から。`fs/` は Phase 2 から）。`kernel/`・`fs/`・`shell/`・`include/` が共通の部分 |
 | `tools/`・`Makefile`・`.github/workflows/` | 道具（TypeScript）、ビルド、CI |
 | `tests/host/`・`tests/z80/`・`tests/tools/` | ホストの C のテスト、Z80 の実行テスト、道具とビルドのテスト |
-| `../z80-lens/` | Z80-Lens のソース（`src/core` など。試作と設計が前提にしている動き） |
+| `../z80-lens/` | Z80-Lens のソース（`src/core`・`src/hostfs` など。試作と設計が前提にしている動き） |
 
 ### 指摘の書き方
 
@@ -850,3 +850,91 @@ Phase 1（v0.1.0）で、OS の最初のコードを書きました。Z80-Lens �
 3. 方針を選んだ点への意見
 4. 確かめたが問題が無かった主な点
 5. この設計で、Phase 4 の実装に進んでよいか
+
+## Phase 2 のコードレビュー
+
+Phase 2（v0.2.0）の lrexos の側のコードを書きました。Z80-Lens の側（Stage 4a。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、`lrexos` モード）は、Z80-Lens のリポジトリで、別にレビューを済ませています（`f9db07f`）。今回の対象は lrexos だけです。新しい指摘の ID は `J1-M01` のように付けてください。
+
+- 対象の変更: `git diff a0b1a3d`（Phase 2 の前の最後のコミット）から、作業ツリーまでの全体。Step 1〜3 はコミット `7791d75`・`67feb51`・`87f158c`、Step 4（`cd`・`pwd`、組み込みコマンドの出力を FD に通す、付録 C.2）は、まだコミットしていません（`git status`・`git diff` で見られます）。
+- 設計書の版: `architecture.md` 0.34、`bios.md` 0.10、`syscall.md` 0.14。Phase 2 で足した判断: `architecture.md` の AD-25・AD-26・4.1・4.2・6.1・10 章・付録 C.2、`bios.md` の BD-09・7〜9 章、`syscall.md` の 2 章・9 章。
+- 手元で通っている確認（書いた側の実測）: `make`（コードと定数 6,815 B、変数 582 B）、`make check`、`make test-host`（6 本。1,711 の確認）、`npm run typecheck`、`npm test`（Vitest 8 ファイル・309 件）。スタックの最大は 67 B（`build/stack.txt`）。SDCC 4.6.0 は `sdcc`、Node 24 は `node` で使えます。読み出し専用の環境なので、成果物を書くコマンドは失敗します。確かめるときは、出力を捨てる形（`sdcc -mz80 --opt-code-size --Werror -Iinclude -c <ファイル> -o /dev/null` など）か、すでにある `build/`・`obj/` の中身（`.asm`・`.map`・`.noi`・`size.txt`・`stack.txt`）を使ってください。
+- Z80 のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を、`external/z80-lens`（隣の `../z80-lens` へのリンク）から import します。版は `z80-lens.ref`（`f9db07f`）です。
+- Phase 2 には、システムコール・ローダー・リダイレクト・外部コマンドは、まだありません（Phase 3〜4）。後の Phase の設計（AD-23 のパイプ、SC-29 など）は、今のコードが妨げになる場合だけ指摘してください。
+
+### 見てほしいこと（共通）
+
+1. **誤り**: 実際に誤って動く入力や順序があるか。あれば、その入力と、期待する動き・実際の動きを書いてください。
+2. **設計書との食い違い**: コードが、要件と設計書の決まり（特に、表で決めた誤りの順。要件 ERR-05）に合っているか。合っていなければ、どちらを直すべきかも書いてください。
+3. **テスト**: テストが見逃す誤り（境界の値、誤りが重なる場合、順序）は無いか。テストが実装の写しになっていて、仕様を確かめていないところは無いか。
+4. **作業の決まり**（`CLAUDE.md`）: 共通の部分に、ポートの番号・SDCC の拡張・固定幅でない整数型への依存・動的なメモリ確保が無いか。スコープを広げていないか。
+5. **後の Phase への備え**: Phase 3（システムコール・ローダー）と Phase 4（リダイレクト・パイプ・`/dev` のデバイス）で、今の作りが妨げになるところは無いか。ただし、今の Phase に要らない作り込みは勧めないでください。
+
+### 単位 J1: BIOS の HostFS と転送、テストの土台
+
+対象: `boards/z80-lens/hostfs.c`・`hostfs_xfer.s`・`board.h`、`include/lrexos/bios.h`・`types.h`、`tests/host/test_bios.c`、`tests/z80/machine.ts`・`bios.ts`・`bios-fs.test.ts`・`boot.test.ts`、`Makefile`（`link` の規則）、`z80-lens.ref`、`vitest.config.ts`。照らす相手: `bios.md` 6〜9 章、`hostfs-protocol.md`、Z80-Lens の HostFS のデバイス（`../z80-lens/src/core` の HostFS のポート）と `src/hostfs/`。
+
+1. **`bios_fs_*` の手順**（`hostfs.c`）: `bios.md` 6 章の各操作の手順（コマンドを送る順、STATUS の読み方、エラーの変換、返った値の範囲の検査）が、`hostfs-protocol.md` と Z80-Lens の実装に合っているか。接続していないときに、ポートに触らないか。
+2. **分けた転送**（`hostfs_xfer.s`、BD-07）: 0〜256 バイトの境界、途中の失敗で書けた分を返すこと、0 バイトの WRITE を EIO にすること、DATA を読まずに断る場合に、誤りは無いか。`abi-z80.md` の呼び出しの約束（引数のレジスタ、保存するレジスタ）に合っているか。
+3. **BD-09**: `bios_stat_t`・`bios_dirent_t` を LrexOS の構造体と同じ型にしたことで、BIOS が構造体に書く並びと大きさが、`syscall.md` 2.3 のとおりか（SDCC の並びとホストの C の並びの両方）。
+4. **テストの土台**（`machine.ts` の `call`、`bios.ts` の `ScriptedHostFs`）: OS が入力を待っている間に関数を呼ぶ方法（戻り先 `0x0100`、SP の検査、レジスタを戻すこと、コンソールの出力の扱い）に、呼んだ関数の誤りを見逃す場合は無いか。試験用の HostFS が、本物の HostFS と違う答えを返して、テストを甘くしている所は無いか。
+5. **ボードの作り方**（6.1）: `lrexos` モードと本物の HostFS が既定で、試験用のデバイスのときだけ `cpm` モードにすることで、確かめていない組み合わせが残っていないか。
+
+### 単位 J2: パスの解決・FD の表・`/dev`・シェル
+
+対象: `fs/path.c`、`kernel/fd.c`・`device.c`・`kernel.h`・`main.c`、`shell/shell.c`・`builtins.c`・`shell.h`、`include/lrexos/types.h`、`tests/host/bios_test.c`・`bios_test.h`・`test_fs.c`・`test_shell.c`、`tests/z80/kernel.ts`・`kernel-fs.test.ts`・`shell.test.ts`・`stack.test.ts`。照らす相手: `syscall.md` 1.5・1.6・2 章・3 章・4.1・4.2・4.5・9 章、`architecture.md` 3.2（「コマンドの実行（Phase 1〜3）」、AD-26）・4.1・4.2（AD-25）・10 章、要件 FS-01・FS-02・CMD-01・BOOT-03・BOOT-04・SH-05。
+
+1. **パスの解決**（`path.c`）: `syscall.md` 1.5 の順（制御文字 → 名前の長さ → `.` と `..` → 追加の時点の 127 バイト）が、どの入力でも守られるか。`..` で消える名前の扱い、カレントディレクトリが長いとき、UTF-8 のバイト、`/` の連続に誤りは無いか。
+2. **FD の表と `k_*`**（`fd.c`）: 各 `k_*` の誤りの順（`syscall.md` 3 章の表から番地の行を除いたもの）、SC-03（EBADF）、SC-04（長さ 0）、SC-07（デバイスの向き）、SC-17（下の層の結果によらず FD を空ける）、EMFILE を名前を探す前に確かめること。FD の項目（3 バイト）が、Phase 4 の項目の移し替え（AD-23）を妨げないか。
+3. **`/dev` の表**（`device.c`）: `syscall.md` 4.1 の表のすべてのマス（`/dev`・デバイス・無い名前と、その下）、`/devx` などの似た名前、一覧の順。Phase 2 の `/dev/led`・`/dev/dip` を ENOSYS にしたこと（10 章）。
+4. **`cd`・`pwd`・プロンプト**（`builtins.c`・`shell.c`）: `architecture.md` 3.2 の決まりのとおりか。誤りのときにカレントディレクトリが変わる道は無いか。`k_stat` が解決した `path_buf` を写すまでの間に、`path_buf` が書き換わる場合は無いか。
+5. **出力の道**（AD-26）: 組み込みコマンドの出力を FD 1 に、エラーの文を FD 2 に書くこと。短い書き込みの残りを書く繰り返しが、終わらなくなる場合は無いか。FD 2 に書けないときの扱い。プロンプトと `^C` を tty に直接書くことに、困る場合は無いか（Phase 4 のリダイレクトとパイプを含めて）。
+6. **テスト用の BIOS のメモリの FS**（`bios_test.c`）: 本物の HostFS（`hostfs-protocol.md`）と違う答えを返して、テストを甘くしている所は無いか（FS-09 の書き手は 1 つ、一覧の順、容量、ハンドルの数）。
+
+### 選んだ点（意見をください）
+
+要件と設計書に無く、Claude Code が Phase 2 で決めた点です。妥当でないものがあれば、理由と代わりの案を書いてください。
+
+| ID | 決めたこと | 担当 |
+|---|---|---|
+| 6.1 | `LrexMachine` の既定は、`lrexos` モードのボードと本物の HostFS（初期 FS は空の `/dev` だけ）。試験用のデバイスを使うときだけ `cpm` モード | J1 |
+| 6.1 | Z80 の BIOS とカーネルのテストは、OS のイメージの関数を `.noi` の番地で直接呼ぶ（OS に試験用のコードを足さない。オーナーが選んだ） | J1 |
+| BD-09 | BIOS の `bios_stat_t`・`bios_dirent_t` を、LrexOS の構造体と同じ型にする。写す役の `fs/fs.c` は置かない | J1 |
+| `types.h` | 2 章の型と定数を `include/lrexos/types.h` に置き、`bios.h` とカーネルが共有する | J1 |
+| AD-25 | パスの解決の結果（`path_buf`）とカレントディレクトリ（`path_cwd`）を、静的な 128 B ずつに置く | J2 |
+| 4.1 | FD の項目は 3 バイト（種類・向き・値）。tty はデバイスの番号 3 として持つ | J2 |
+| 9 章 | `k_*` は、FD とフラグを `uint16_t` で受ける | J2 |
+| 10 章 | Phase 2 の `/dev/led`・`/dev/dip` は、表のとおりに開けるが、`read`・`write` は ENOSYS、`close` は 0 | J2 |
+| AD-26 | 組み込みコマンドの出力は FD 1、エラーの文（行の誤りの `lrex: <文>` を含む）は FD 2。短く書けたら残りを書き、エラーならそこでやめて `<名前>: <文>` を出す。FD 2 の誤りは出さない。プロンプトと `^C` は tty に直接 | J2 |
+| 3.2 | `cd` は `k_stat` の誤りの後に、ディレクトリでなければ ENOTDIR。`/` と `/dev` には、HostFS が無くても移れる。移った後にホストがそのディレクトリを消しても、そのまま残す | J2 |
+| `bios_test.c` | テスト用の BIOS の FS の上限（ノード 32、1 ファイル 2,048 B、ハンドル 16）と、3 つの仕掛け（1 回だけ失敗させる、1 回の長さの上限、容量） | J2 |
+
+### 出し方（Phase 2 のコードレビュー）
+
+1. 指摘（Critical → Major → Minor。書き方は共通の指示のとおり。コードの指摘には、誤って動く入力か、再現の手順を付けてください）
+2. 「選んだ点」への意見（担当の行）
+3. 確かめたが問題が無かった主な点
+4. Phase 2 を閉じて（v0.2.0）、Phase 3 に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）
+
+## Phase 2 のコードの再レビュー
+
+前回のレビュー（`architecture.md` 付録 B.20。J1 は Minor 3、J2 は Major 2・Minor 2）の指摘を、すべて反映しました。7 件とも、テスト用の BIOS とテストの土台のものです。OS のコード（共通の部分と BIOS）は、前回から変えていません。反映は、まだコミットしていません（`git status`・`git diff` で見られます）。新しい指摘の ID は `K1-m01` のように付けてください。
+
+- 反映先: `tests/host/bios_test.c`・`test_fs.c`、`tests/z80/machine.ts`・`bios.ts`・`bios-fs.test.ts`、`docs/bios.md` 0.11（8 章・9 章）、`docs/architecture.md` 0.35（6.1、付録 B.20）。裁定と、Claude が確かめたことは、付録 B.20 にあります。
+- 手元で通っている確認（書いた側の実測。作り直した後）: `make`（コードと定数 6,815 B、変数 582 B。前回と同じ）、`make check`、`make test-host`（6 本。1,799 の確認）、`npm run typecheck`、`npm test`（Vitest 8 ファイル・315 件）。読み出し専用の環境なので、成果物を書くコマンドは失敗します。`build/host/` の実行ファイルは、今のソースから作り直してあります。
+
+### 見てほしいこと
+
+1. 7 件の指摘が、それぞれ解決したか（解決・一部・未解決）。
+2. 直しが、新しい誤りを持ち込んでいないか。特に、テスト用の BIOS の `bios_fs_connect` がハンドルを閉じることで、ほかのホストのテスト（`test_shell.c` の起動のやり直しなど）の意味が変わっていないか。`LrexMachine.call` の IX の値と上限の検査が、正しい関数を誤って失敗にする場合は無いか。
+3. 足したテストが、直す前のコードで失敗するか（Claude は、直しを外して失敗することを確かめた。付録 B.20）。
+
+### 単位 K1: 7 件の反映
+
+対象: 上の反映先。照らす相手: 付録 B.20 の表、`hostfs-protocol.md` 3.1・4.0、`bios.md` 6.2・8 章・9 章、`abi-z80.md` 2.2、`syscall.md` 3.2・10 章、Z80-Lens の `src/hostfs/host-fs.ts` と `src/core/devices/host-fs-device.ts`。
+
+### 出し方（Phase 2 のコードの再レビュー）
+
+1. 反映の判定の表（指摘ごとに、解決・一部・未解決）
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 2 を閉じて（v0.2.0）、Phase 3 に進んでよいか

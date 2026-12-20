@@ -687,24 +687,33 @@ describe('作り直しの判定の範囲（docs/architecture.md の AD-22・AD-2
       expect(run.output).toContain(`${directory}/${file}`);
       writeFileSync(`${root}${directory}/${file}`, text);
     }
-    // crt0（ライブラリに入れず、リンクの先頭に直接渡す）も同じ
-    const asm = readdirSync(`${root}libc/arch/z80`).filter((name) => name.endsWith('.s') && name !== 'crt0.s');
+    // crt0（ライブラリに入れず、リンクの先頭に直接渡す）も同じ。LIBC_CRT0 だけを変えても、libc/arch/z80/crt0.s を
+    // ライブラリに入れない（7 回目の再レビュー S1-M01）
     const app = place('missing-source-crt0');
-    const appArgs = [
-      ...app.dirs,
-      `LIBC_CRT0=${directory}/crt0.s`,
-      `LIBC_ASM=${asm.sort().map((name) => `libc/arch/z80/${name}`).join(' ')}`,
-      'APP_C=apps/hello/hello.c',
-      'apps',
-    ];
+    const appArgs = [...app.dirs, `LIBC_CRT0=${directory}/crt0.s`, 'APP_C=apps/hello/hello.c', 'apps'];
     const linked = make(appArgs);
     expect(linked.status, linked.output).toBe(0);
+    const members = spawnSync('sdar', ['-t', `${root}${app.out}/libc/lrexos.lib`], { encoding: 'utf8' }).stdout;
+    expect(members).toContain('mulint.rel');
+    expect(members).not.toContain('crt0.rel');
     rmSync(`${root}${directory}/crt0.s`);
     ahead(app);
     const run = make(appArgs);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('No rule to make target');
     expect(run.output).toContain(`${directory}/crt0.s`);
+  });
+
+  it('同じアセンブラのソースを OS と libc の両方に使っても、1 つのオブジェクトに 2 つの規則が当たらない（S1-m01）', () => {
+    const at = place('shared-asm');
+    for (const args of [
+      ['LIBC_ASM=arch/z80/helpers.s', 'libc'],
+      ['BOARD_ASM=boards/z80-lens/hostfs_xfer.s libc/arch/z80/mulint.s', 'kernel'],
+    ]) {
+      const run = make([...at.dirs, '-n', ...args]);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output, args[0]).not.toMatch(/overriding|ignoring old/);
+    }
   });
 
   it('OS は、ソースの並びだけを変えても、リンクし直す（並びが領域の並びを決める。一覧は並びも含めて比べる。AD-22）', () => {

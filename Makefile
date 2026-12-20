@@ -106,10 +106,7 @@ $(GENERATED_H): VERSION Makefile
 # ---- コンパイル ----
 # オブジェクトは、どれも対象を列挙した規則（静的な型の規則）で作る。挙げたソースが無ければ、古いオブジェクトが
 # 残っていても、失敗する（型の規則は、ソースが無いと当てはまらず、make は残ったオブジェクトをそのまま使う。AD-29）。
-$(OS_ASM_OBJS): $(OBJ)/%.rel: %.s Makefile
-	@mkdir -p $(dir $@)
-	$(SDAS) $(ASFLAGS) $@ $<
-
+# アセンブラの規則は、OS・libc・crt0 をまとめて 1 つにし、libc の節に置く（1 つのオブジェクトに 2 つの規則を当てない）。
 $(OS_C_OBJS): $(OBJ)/%.rel: %.c $(HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(CFLAGS) -c $< -o $@
@@ -162,7 +159,8 @@ APP_CFLAGS  := $(LIBC_CFLAGS) --disable-warning 323
 APP_LDFLAGS := $(LDFLAGS) --code-loc 0x0100 --data-loc 0
 
 LIBC_CRT0   := libc/arch/z80/crt0.s
-LIBC_ASM    := $(sort $(filter-out $(LIBC_CRT0),$(wildcard libc/arch/z80/*.s)))
+# crt0 はライブラリに入れない（AB-08）。LIBC_CRT0 を別のソースに変えても、ここの crt0.s は入れない（AD-29）
+LIBC_ASM    := $(sort $(filter-out $(LIBC_CRT0) %/crt0.s,$(wildcard libc/arch/z80/*.s)))
 LIBC_C      := $(sort $(wildcard libc/src/*.c))
 LIBC_HDRS   := $(sort $(call FIND_HDRS,libc $(sort $(dir $(LIBC_C)))) $(HEADERS))
 # C のオブジェクトは、コンパイルの設定が用途で違うので、用途ごとの場所（lib・app・test-app）に、ソースのパスのまま
@@ -190,7 +188,10 @@ TEST_APP_OBJS := $(TEST_APP_C:%.c=$(OBJ)/test-app/%.rel)
 APP_LRX       := $(foreach src,$(APP_C),$(BUILD)/bin/$(basename $(notdir $(src))).lrx)
 TEST_APP_LRX  := $(foreach src,$(TEST_APP_C),$(BUILD)/test-apps/$(basename $(notdir $(src))).lrx)
 
-$(LIBC_ASM_OBJS) $(CRT0): $(OBJ)/%.rel: %.s Makefile
+# アセンブラは、OS・libc・crt0 とも同じ設定なので、重なりを除いた 1 つの規則で作る（AD-29）
+ASM_OBJS := $(sort $(OS_ASM_OBJS) $(LIBC_ASM_OBJS) $(CRT0))
+
+$(ASM_OBJS): $(OBJ)/%.rel: %.s Makefile
 	@mkdir -p $(dir $@)
 	$(SDAS) $(ASFLAGS) $@ $<
 

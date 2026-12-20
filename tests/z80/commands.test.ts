@@ -21,6 +21,7 @@ import { cApp } from './apps';
 import {
   breakAt,
   bytes,
+  callReturn,
   failAt,
   fillFs,
   readFile,
@@ -43,6 +44,7 @@ const fileop = cApp('test-apps', 'fileop');
 const GREETING = 'Hello from a C application!';
 const EIO = -5;
 const EINTR = -4;
+const ENOSPC = -28;
 
 /** /bin に 3 本のコマンドを置き、files も置いた HostFS（/home/readme.txt は "hi\n"）。 */
 function programs(files: Readonly<Record<string, ArrayLike<number>>> = {}): HostFs {
@@ -678,6 +680,12 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
         PROMPT,
       ].join('\n'),
     );
+    // 入力の .pipe0: FD 0 が読んでいる間も、読むだけの open は通る（要件 FS-09。読み手は何人でもよい）
+    expect(runWithStatus(machine, 'echo copied | fileop r /tmp/.pipe0 | cat').output).toBe(['r /tmp/.pipe0: 3', PROMPT].join('\n'));
+    // FD 0 を閉じた後（HostFS で開いている者はいない）も、書く open と消すことは SC-29 が断る。読むだけの open は通る
+    expect(runWithStatus(machine, 'echo copied | fileop c 0 c 1 t /tmp/.pipe0 u /tmp/.pipe0 r /tmp/.pipe0 | cat').output).toBe(
+      ['c 0: 0', 'c 1: 0', 't /tmp/.pipe0: Resource busy', 'u /tmp/.pipe0: Resource busy', 'r /tmp/.pipe0: 0', PROMPT].join('\n'),
+    );
     // 相対パス
     expect(machine.line('cd /tmp')).toBe('cd /tmp\nlrex:/tmp$ ');
     expect(runWithStatus(machine, 'hello | fileop c 1 n .pipe1 u ./.pipe0 n ../tmp/.pipe0 | cat').output).toBe(
@@ -750,11 +758,13 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
       expect(machine.fs?.handles()).toEqual([]);
     });
 
-    it('main の return の直前と後（段と段の間）と、組み込みコマンドの段の最中', () => {
+    it('main から戻った直後と後始末の入口（段と段の間）と、組み込みコマンドの段の最中', () => {
       const fs = pipes();
       const machine = boot(fs);
       const cleanup = machine.symbol('_command_cleanup');
-      // main の RET は OS へ直接戻る（crt0 は exit を呼ばない。abi-z80.md の AB-04）: システムコールを通らない
+      // main の RET は OS へ直接戻る（crt0 は exit を呼ばない。abi-z80.md の AB-04）: システムコールを通らない。
+      // Break は、RET の後の OS の戻り先（main_returned）で送る。RET の直前に立てる場合は、ホストのテスト
+      // （test_shell。アプリの代わりの関数が戻る前に立てる）が確かめる
       expect(runWithStatus(machine, 'hello | hello', breakAt(machine, machine.symbol('main_returned')))).toEqual({
         output: `^C\n${PROMPT}`,
         status: 0,
@@ -784,27 +794,86 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
     });
   });
 
-  it.each([
-    ['上限をまたぐ', HOST_FS_MAX_FILE_BYTES - 100],
-    ['上限にちょうど達する', HOST_FS_MAX_FILE_BYTES],
-  ])('前の段の書き込みが 1 MiB の%s: 書けた分だけが一時ファイルに残り、続けて書くと ENOSPC。次の段は動く', (_, size) => {
-    const fs = pipes({ '/home/big': new Uint8Array(size), '/home/small': new Uint8Array(200) });
-    const machine = boot(fs);
+  /**
+   * 1 段目の cat の、FD 1 への write の求めた長さと戻り値を集める（_write の入口と、_lrx_write_all の中の戻り先）。
+   * 2 段目のアプリは同じ番地に置かれるので、集めるのは最初の _command_cleanup（1 段目の後始末）まで。
+   * 1 段目の後の /tmp/.pipe0 の大きさも記録する。
+   */
+  function recordCatWrites(machine: LrexMachine, fs: HostFs) {
+    const writes: { length: number; result?: number }[] = [];
     const sizes: number[] = [];
+    let first = true;
+    let pending = false;
     const hooks = new Map([
+      [
+        cat.symbol('_write'),
+        () => {
+          const state = machine.board.cpu.getState();
+          const [low = 0, high = 0] = machine.peek((state.SP + 2) & 0xffff, 2); // 3 つ目の引数（戻り先の上）
+          pending = first && ((state.H << 8) | state.L) === 1;
+          if (pending) {
+            writes.push({ length: low | (high << 8) });
+          }
+        },
+      ],
+      [
+        callReturn(cat, '_lrx_write_all', '_write'),
+        () => {
+          const state = machine.board.cpu.getState();
+          const last = writes[writes.length - 1];
+          if (pending && last !== undefined) {
+            last.result = ((((state.D << 8) | state.E) ^ 0x8000) - 0x8000);
+          }
+          pending = false;
+        },
+      ],
       [
         machine.symbol('_command_cleanup'),
         () => {
+          first = false;
           const entry = fs.stat('/tmp/.pipe0');
           sizes.push(entry.ok ? entry.value.size : -1);
         },
       ],
     ]);
+    return { hooks, writes, sizes };
+  }
+
+  it.each([
+    ['上限をまたぐ', HOST_FS_MAX_FILE_BYTES - 100, [412, 412, 200, 100, 100, ENOSPC], 2048 + 2],
+    ['上限にちょうど達する', HOST_FS_MAX_FILE_BYTES, [512, 512, 512, 512, 200, ENOSPC], 2048 + 1],
+  ])('前の段の書き込みが 1 MiB の%s: 書けた分だけを返し（一時ファイルに残る）、続けて書くと ENOSPC。次の段は動く', (_, size, tail, count) => {
+    const fs = pipes({ '/home/big': new Uint8Array(size), '/home/small': new Uint8Array(200) });
+    const machine = boot(fs);
+    const { hooks, writes, sizes } = recordCatWrites(machine, fs);
     expect(runWithStatus(machine, 'cat /home/big /home/small | hello', hooks)).toEqual({
       output: `cat: No space left on device\n${GREETING}\n${PROMPT}`,
       status: 0,
     });
+    // 最後の 3 回（求めた長さ → 戻り値）。それより前は、求めた長さがすべて書けた
+    expect(writes.slice(-3).flatMap(({ length, result }) => [length, result])).toEqual(tail);
+    expect(writes.slice(0, -3).every(({ length, result }) => length === 512 && result === 512)).toBe(true);
+    expect(writes.length).toBe(count);
     expect(sizes).toEqual([HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_FILE_BYTES]);
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('前の段の書き込みが FS の空きをまたぐ: 書けた分だけを返し、続けて書くと ENOSPC。次の段は動き、一時ファイルは消える', () => {
+    const fs = pipes({ '/home/small': new Uint8Array(200) });
+    fillFs(fs, 300);
+    const machine = boot(fs);
+    const { hooks, writes, sizes } = recordCatWrites(machine, fs);
+    expect(runWithStatus(machine, 'cat /home/small /home/small | hello', hooks)).toEqual({
+      output: `cat: No space left on device\n${GREETING}\n${PROMPT}`,
+      status: 0,
+    });
+    expect(writes).toEqual([
+      { length: 200, result: 200 },
+      { length: 200, result: 100 },
+      { length: 100, result: ENOSPC },
+    ]);
+    expect(sizes).toEqual([300, 300]);
     expect(tmpNames(fs)).toEqual([]);
     expect(machine.fs?.handles()).toEqual([]);
   });
@@ -940,6 +1009,10 @@ describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09�
       expect(runWithStatus(machine, 'cp a b >> b')).toEqual(busy(home));
       expect(text(fs, '/home/a')).toBe('apple\n');
       expect(text(fs, '/home/b')).toBe('banana\n');
+      // > b は、cp が始まる前にシェルが b を空にする。cp は EBUSY で、b は空のまま残る（SC-19 の注）
+      expect(runWithStatus(machine, 'cp a b > b')).toEqual(busy(home));
+      expect(text(fs, '/home/a')).toBe('apple\n');
+      expect(text(fs, '/home/b')).toBe('');
       // 先が無ければ、シェルが作った空の先が残る
       expect(runWithStatus(machine, 'cp a c >> c')).toEqual(busy(home));
       expect(text(fs, '/home/c')).toBe('');
@@ -947,6 +1020,32 @@ describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09�
       expect(runWithStatus(machine, 'cp a b')).toEqual({ output: home, status: 0 });
       expect(text(fs, '/home/b')).toBe('apple\n');
       expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it.each([
+      ['どちらも閉じられる', 0, '', 0, [4, 3]],
+      ['先の close が失敗: 元は閉じずに終わる', 1, 'cp: I/O error\n', 1, [4]],
+      ['元の close が失敗', 2, 'cp: I/O error\n', 1, [4, 3]],
+    ])('写し終えたら、先（FD 4）、元（FD 3）の順に close する。%s（docs/syscall.md の 8 章「cat・cp の写し方」）', (_, fail, error, status, closed) => {
+      const fs = seven({ '/home/a': Array.from(bytes('apple\n')) });
+      const machine = boot(fs);
+      const fds: number[] = [];
+      const hooks = new Map([
+        [
+          cp.symbol('_close'),
+          () => {
+            const state = machine.board.cpu.getState();
+            fds.push((state.H << 8) | state.L);
+            if (fds.length === fail) {
+              returnNow(machine, '_close', EIO);
+            }
+          },
+        ],
+      ]);
+      expect(runWithStatus(machine, 'cp /home/a /home/b', hooks)).toEqual({ output: `${error}${PROMPT}`, status });
+      expect(fds).toEqual(closed);
+      expect(text(fs, '/home/b')).toBe('apple\n'); // 書いた分は残る
+      expect(machine.fs?.handles()).toEqual([]); // 閉じなかった FD は、OS の後始末が閉じる
     });
 
     it('Ctrl-C で終えても、先の名前は無くならない（先の open の前なら元のまま、直後なら空、一部を書いた後なら書けた分）', () => {

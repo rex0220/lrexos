@@ -389,14 +389,11 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
         machine.line('grep ! /home/data');
         machine.line('grep a /home/lines /home/nosuch /home/lines');
       }],
-      ['command: wc (total), head -n 2', () => {
-        machine.line('wc /home/lines /home/data');
-        machine.line('head -n 2 /home/lines');
-      }],
-      ['command: hexdump, head > /dev/led', () => {
-        machine.line('hexdump /home/lines /home/readme.txt');
-        machine.line('head -n 1 /home/readme.txt > /dev/led');
-      }],
+      // アプリのスタックは場面ごとの最小の SP なので、コマンドごとに場面を分ける（Codex T3-m03）
+      ['command: wc (total)', () => void machine.line('wc /home/lines /home/data')],
+      ['command: head -n 2', () => void machine.line('head -n 2 /home/lines')],
+      ['command: hexdump (2 files)', () => void machine.line('hexdump /home/lines /home/readme.txt')],
+      ['command: head > /dev/led', () => void machine.line('head -n 1 /home/readme.txt > /dev/led')],
       ['pipe: cat | grep | wc', () => void machine.line('cat /home/lines /home/data | grep a | wc')],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {

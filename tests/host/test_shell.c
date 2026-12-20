@@ -1585,6 +1585,10 @@ TEST(pipe_file_left_open_by_a_close_error)
     /* .pipe0 は、もう守られていない（アプリの道で開くと HostFS まで届き、残った書き手が無いので開ける） */
     CHECK_INT(k_app_open("/tmp/.pipe0", O_READ), 3);
     CHECK_INT(k_close(3), 0);
+    /* 読むだけの open は SC-29 が見ないので、消すことでも確かめる: カーネルは断らずに HostFS へ送り（UNLINK が 1 回
+     * 増える）、残ったハンドルで EBUSY になる（印が残っていれば、HostFS に何も送らずに EBUSY を返す） */
+    CHECK_INT(k_app_unlink("/tmp/.pipe0"), -EBUSY);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 5);
     /* reboot の後（起動の RESET がハンドルを閉じる）は、アプリの道（rm と同じ unlink）で消せる（要件 TST-02 の 11） */
     bios_test_type("reboot\r");
     CHECK_INT(boot(), BIOS_TEST_REBOOT);
@@ -1609,6 +1613,9 @@ TEST(pipe_output_left_open_by_a_close_error)
     CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 1);
     CHECK_FILE("/tmp/.pipe0", "hello\na\n");
     CHECK_INT(bios_test_fs_open_handles(), 1);
+    /* 印は消えている: アプリの道の unlink は HostFS まで届き（UNLINK が 1 回増える）、残った書き手で EBUSY */
+    CHECK_INT(k_app_unlink("/tmp/.pipe0"), -EBUSY);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_UNLINK), 2);
     /* reboot の後は、アプリの道で消せる */
     bios_test_type("reboot\r");
     CHECK_INT(boot(), BIOS_TEST_REBOOT);

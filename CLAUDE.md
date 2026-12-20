@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 4（v0.4.0）の途中**（2026-12-20 に着手。Phase 3 はタグ `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）で、Phase 4 では変えない。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書きがある。Phase 4 は 5 つのステップで進める（①②③④は済み）: ①リダイレクト（FD の項目を移すカーネルの API）→ ②パイプ（AD-23・AD-24。一時ファイルとその保護、段の間の Ctrl-C、Phase 4 の `help`）→ ③`/dev/led`・`/dev/dip` と `ls -1`・`cp`・`rm`・`mkdir`・`uname` → ④`grep`・`wc`・`head`・`hexdump`（数の関数）→ ⑤エラーの統一・操作マニュアル・測定・Codex のレビュー（`docs/architecture.md` の 10 章の順）。段階が進んだら、この行を直す。
+- **今の段階: Phase 4（v0.4.0）の途中**（2026-12-20 に着手。Phase 3 はタグ `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）で、Phase 4 では変えない。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書き・操作マニュアル（`docs/manual.md`）がある。Phase 4 は 5 つのステップで進める（①〜④は済み。⑤は、Codex のレビューの指摘を直し、再レビュー中）: ①リダイレクト（FD の項目を移すカーネルの API）→ ②パイプ（AD-23・AD-24。一時ファイルとその保護、段の間の Ctrl-C、Phase 4 の `help`）→ ③`/dev/led`・`/dev/dip` と `ls -1`・`cp`・`rm`・`mkdir`・`uname` → ④`grep`・`wc`・`head`・`hexdump`（数の関数）→ ⑤エラーの統一・操作マニュアル・測定・Codex のレビュー（`docs/architecture.md` の 10 章の順）。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -21,6 +21,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | `docs/syscall.md` | システムコール、エラー番号、デバイスファイル、libc | `SC-` |
 | `docs/executable-format.md` | 実行形式 LRX、ローダーの検査 | `EF-` |
 | `docs/codex-review-prompt.md` | Codex に独立したレビューを頼む文 | — |
+| `docs/manual.md` | 操作マニュアル（利用者向け。正本ではない。`console` の例は `tests/z80/manual.test.ts` が確かめる。食い違ったらマニュアルを直す） | — |
 | `docs/gemini-handoff-*.md` | Gemini への報告と、決めてほしいこと（Phase の区切りごと） | — |
 | `docs/LrexOS-development-plan-v0.4.md` | 計画書（ベースライン。書き換えない） | — |
 | `docs/qiita-lrexos-spec.md` | Qiita 向けの仕様の紹介記事（正本ではない。食い違ったら記事を直す） | — |

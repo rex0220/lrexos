@@ -1218,3 +1218,87 @@ Phase 3（v0.3.0）の lrexos のコードを書きました。Z80-Lens は変�
 2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
 3. 確かめたが問題が無かった主な点
 4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか
+
+## Phase 4 のコードレビュー
+
+Phase 4（v0.4.0）の lrexos のコードと文書を書きました。Z80-Lens は変えていません（`z80-lens.ref` は `f9db07f` のまま）。新しい指摘の ID は `T1-M01` のように付けてください。
+
+- 対象の変更: `git diff v0.3.0`（Phase 3 を閉じたタグ）から、作業ツリーまでの全体。Step 1〜4 はコミット `38db987`（リダイレクト）・`a4dc28a`（パイプ）・`910edb2`（`/dev/led`・`/dev/dip` と `cp`・`rm`・`mkdir`・`uname`・`ls -1`）・`366faf7`（`grep`・`wc`・`head`・`hexdump` と数の関数）。Step 5（エラーの統一・操作マニュアル・測定）は、まだコミットしていません（`git status` で見られます。`docs/manual.md`・`tests/z80/errors.test.ts`・`tests/z80/manual.test.ts` は新しいファイルです）。
+- 設計書の版: `requirements.md` 0.20、`architecture.md` 0.53、`syscall.md` 0.24、`abi-z80.md` 0.9、`bios.md` 0.16（`executable-format.md` と `hostfs-protocol.md` は、Phase 4 で変えていません）。Phase 4 で足した判断と節は、各文書の変更履歴の Phase 4 の行にまとめてあります。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make`（OS のコードと定数 11,048 B、変数 918 B。`build/bin/` に 11 本、`build/rootfs.json`）、`make check`、`make test-host`（9 本。5,156 の確認。ASan と UBSan を付けても通る）、`npm run typecheck`、`npm test`（Vitest 18 ファイル・730 件）。スタックの最大は OS 97 B・アプリ 74 B（`build/stack.txt`、付録 C.4）。
+- 道具: SDCC 4.6.0 は `sdcc`・`sdasz80`・`sdar`、Node 24 は `node` で使えます。読み出し専用の環境なので、成果物を書くコマンドは失敗します。確かめるときは、出力を捨てる形（`sdcc -mz80 --opt-code-size --Werror -Iinclude -c <ファイル> -o /dev/null` など）か、すでにある `build/`・`obj/` の中身（`.asm`・`.lst`・`.map`・`.noi`・`size.txt`・`stack.txt`、`build/bin/*.lrx`、`build/link/bin/*.map`、`build/rootfs.json`）を使ってください。`build/` と `obj/` は、今のソースから作り直してあります。
+- Z80 のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を、`external/z80-lens`（隣の `../z80-lens` へのリンク）から import します。
+- Phase 5a（Z80-Lens の画面・Import・Export）と Phase 6 の範囲は、まだありません。後の Phase の設計は、今のコードが妨げになる場合だけ指摘してください。
+
+### 見てほしいこと（共通）
+
+1. **誤り**: 実際に誤って動く入力や順序があるか。あれば、その入力と、期待する動き・実際の動きを書いてください。
+2. **設計書との食い違い**: コードが、要件と設計書の決まり（特に、表で決めた誤りの順。要件 ERR-05）に合っているか。合っていなければ、どちらを直すべきかも書いてください。
+3. **テスト**: テストが見逃す誤り（境界の値、誤りが重なる場合、順序）は無いか。テストが実装の写しになっていて、仕様を確かめていないところは無いか。
+4. **作業の決まり**（`CLAUDE.md`）: 共通の部分に、ポートの番号・SDCC の拡張・固定幅でない整数型への依存・動的なメモリ確保が無いか。SDCC 4.6.0 が誤ったコードを出す形（`abi-z80.md` AB-09）が残っていないか。認める警告が `abi-z80.md` 8.2 の表のほかに無いか。スコープ（要件 2 章、8.2 の 11 本と CMD-03 の 2 つのオプション）を広げていないか、減らしていないか。
+5. **後の Phase への備え**: 将来の並行のパイプ（要件 SH-07 の「将来も保つ」）と Phase 5a で、今の作りが妨げになるところは無いか。ただし、今の Phase に要らない作り込みは勧めないでください。
+
+### 単位 T1: リダイレクトとパイプ（Step 1・2）
+
+対象: `shell/shell.c`・`parse.c`・`shell.h`・`builtins.c`、`kernel/fd.c`（`k_fd_take`・`k_fd_put`・`k_fd_drop`・`k_pipe_mark`・`k_pipe_unmark`・`k_app_open`・`k_app_unlink`、後始末）・`kernel.h`・`syscall.c`、`tests/host/test_shell.c`・`test_parse.c`・`test_program.c`・`bios_test.c`、`tests/z80/shell.test.ts`・`commands.test.ts`（リダイレクトとパイプ）・`tests/z80/apps/fileop.c`。照らす相手: 要件 SH-02・SH-03・SH-05〜SH-07・FS-05・FS-06・FS-09・EXE-06・TST-02 の 2・11、`architecture.md` 3.2（AD-18・AD-23・AD-24・AD-26・AD-28・AD-31）・AD-06・6.1、`syscall.md` 1.6・SC-16・SC-29・9 章、`bios.md` 8 章。
+
+1. **行の解析**（AD-18・AD-24）: 誤りの順（同じ位置で重なる場合、`|` の位置、17 個目の引数、16 段）、`stage_start` の書き込みが配列の外に出ないこと、引用符と記号。
+2. **リダイレクト**（AD-31）: 入力 → 出力の順、開けないときの名前（最初の段・最後の段）、保留の出力が、どの段の失敗・Ctrl-C・誤りの後も必ず閉じられること、FD 0〜2 の控えと後始末の順。
+3. **パイプ**（AD-23）: 一時ファイルの選び方（利用者のファイルを使わない・壊さない）、印を立てる時と消す時、消せないときの表示と回復、行の終わりに FD・ハンドル・一時ファイルが残らないこと、段の間と段の中の Ctrl-C、1 MiB の上限と FS の空き、`cat < a | cat > a` の EBUSY。SC-29（段のアプリからの `open`・`unlink` の EBUSY）を抜ける道は無いか（`..`・`.`・大文字小文字・`/tmp//`・相対パスなど）。
+
+### 単位 T2: デバイスと `cp`・`rm`・`mkdir`・`uname`・`ls -1`（Step 3）
+
+対象: `kernel/device.c`・`fd.c`（デバイスの状態。AD-32）、`commands/cp.c`・`rm.c`・`mkdir.c`・`uname.c`・`ls.c`、`tests/host/test_fs.c`・`test_program.c`、`tests/z80/kernel-fs.test.ts`・`commands.test.ts`（デバイスと 5 本）。照らす相手: 要件 DEV-01〜DEV-06・CMD-01〜CMD-04・8.2・FS-09、`syscall.md` 4.1・4.3・4.4（SC-07・SC-13）・8 章（SC-19・SC-21・SC-24・SC-31〜SC-33）・10 章、`architecture.md` 4.1・AD-32・6.1。
+
+1. **`/dev/led`**（SC-13）: 行の状態の持ち方、256 以上・符号・空白・CR・空の行、`write` の分け方によらず同じ結果になること（10 章の 32 通り）、どの閉じ方でも確定すること（`close`・後始末・`k_fd_drop`）、FD の項目を移したときに状態が移ること。
+2. **`/dev/dip`**: 最初の `read` で値を決めること、長さ 1 の `read` の繰り返し、0〜255 の文字列、乗除算を使わないこと。
+3. **コマンド**: `cp` の SC-19 の順と EBUSY（同じファイル・`cp a b < b`・`cp a b >> a`・`cp a b > b`）、写す途中の ENOSPC で 1 で終わること（要件 TST-02 の 3）、`close` の順。`rm`・`mkdir` が失敗の後も続けること。`ls -1` の LF の決まり。`uname` の 1 回の書き込み。引数の誤り（SC-24）。
+
+### 単位 T3: `grep`・`wc`・`head`・`hexdump` と数の関数（Step 4）
+
+対象: `commands/grep.c`・`wc.c`・`head.c`・`hexdump.c`、`libc/src/lrx_format_dec.c`・`lrx_format_hex.c`・`lrx_parse_dec.c`・`libc/include/lrexos.h`、`tests/host/test_libc.c`、`tests/z80/text-commands.test.ts`・`commands.ts`・`rootfs.test.ts`・`stack.test.ts`。照らす相手: 要件 8.2・CMD-03・FS-05、`syscall.md` 7.2（SC-23）・8 章（入力の読み方、SC-24〜SC-28）・10 章、`abi-z80.md` AB-06・8.4（AB-09）、`architecture.md` 6.1。
+
+1. **`grep`**（SC-25）: 512 バイトの決まりが `read` の分け方によらないこと（1・256・512 バイトずつ）、511・512・513 バイトの行、行の途中の `read` の誤り（一致を決める前・後）、NUL、空の文字列、名前の前置き、終了コード 0・1・2、読めなかったファイルを閉じること。
+2. **`wc`**（SC-26）: 語の区切りの 6 つ、ファイルの境で語をつながないこと、7 桁を超える数、合計、`close` の後に行を出すこと、誤ったファイルを合計に数えないこと。AB-09 の形が残っていないか（`.asm` で確かめられます）。
+3. **`head`**（SC-27）: `-n` の値（0・32767・32768・65535・65536・空・`+1`・`-1`・先頭の 0）、ファイルの数、閉じる順、`/dev/led` の最後の行、tty で残りを読まないこと。
+4. **`hexdump`**（SC-28）: 行の形（61 桁目の `|`、1〜15 バイトの最後の行）、ファイルの境の持ち越し、65,536 バイトを超える位置、誤りの前に読めた分を出すこと。
+5. **数の関数**（SC-23）: すべての入力で正しいか（`lrx_parse_dec` の `max` の境、6,553・6,554 を経る値、`max` が 65535 のとき、`lrx_format_dec` の 0・4,294,967,295、`lrx_format_hex` の桁数 0・1・8・9）。補助関数（乗除算）を呼ばないこと。
+
+### 単位 T4: エラーの統一・操作マニュアル・測定（Step 5。まだコミットしていない）
+
+対象: `docs/manual.md`（新しい）、`docs/architecture.md` の AD-33（4.3）・AD-34（10 章）・6.1 の Step 5・13 章の 2 行・付録 C.4、`docs/requirements.md` 0.3、`docs/syscall.md` 5 章・SC-25、`tests/z80/errors.test.ts`・`manual.test.ts`、`CLAUDE.md` の文書の地図。照らす相手: 要件 SH-05・SH-06・ERR-01〜ERR-05・CMD-03・MEM-06・CON-03〜CON-05・SH-07・FS-02・FS-05・BOOT-02〜BOOT-05、`architecture.md` AD-04・AD-18・AD-23・AD-24・AD-26・AD-28・AD-31、`syscall.md` 4 章・5 章・SC-16・SC-21・SC-24〜SC-28・SC-31、計画書の Phase 4（「エラー統一、操作マニュアル」）。
+
+1. **エラーの統一**（AD-33）: OS が利用者に出すエラーの文で、表に無い形や出所は無いか（シェル・カーネル・ローダー・組み込みコマンド・11 本・libc を読んで）。FD 1 に文を書く所、ファイルの名前を文に入れる所、終了コードが CMD-03 と違う所は無いか。表の決まりのうち、テストが確かめていない行は無いか。
+2. **操作マニュアル**（AD-34）: すべての文が、要件・設計書・コードと合っているか（`console` の枠の外の文を特に。枠の中はテストが打って確かめている）。要件と設計書が「利用者向けの文書に書く」とした点（MEM-06、CON-05、SH-07 の 3 つ、付録 B.3 の 2-M02 の意見、SC-25）が、すべて正しく入っているか。利用者が知るべきなのに抜けている動きは無いか。v0.4.0 に無い機能（v0.5.0 の画面など）を、あるように書いていないか。
+3. **`manual.test.ts`**: 枠の読み方で、確かめずに通る場合は無いか（打つ行の見分け方、最後のプロンプトの除き方、`dip`・`led` の注、空の枠、閉じていない枠）。
+4. **測定**（付録 C.4）: 値が `build/size.txt`・`build/stack.txt`・`obj/` の `.rel`・`build/bin/*.lrx` のヘッダ・`build/link/bin/*.map` と合っているか。ステップごとの値が、各コミットのメッセージと合っているか（`git show -s <コミット>`）。
+
+### 選んだ点（意見をください）
+
+要件と設計書に無く、Claude Code が Phase 4 で決めた点です。妥当でないものがあれば、理由と代わりの案を書いてください。
+
+| ID | 決めたこと | 担当 |
+|---|---|---|
+| AD-31 | リダイレクトのファイルは `k_open` で開いてから、FD の項目を移す API で、入力を FD 0 に置き、出力を保留して最後の段の前に FD 1 に置く | T1 |
+| AD-23（実装） | 一時ファイルは `/tmp/.pipe0`〜`/tmp/.pipe9` のうち、`k_stat` が ENOENT を返す最小の番号。カーネルの印で守り、消すのを試した時に印を消す。文は `lrex: pipe: <文>` | T1 |
+| `syscall.md` SC-29 | 段のアプリから一時ファイルを守る検査は、アプリの道だけが呼ぶ関数（`k_app_open`・`k_app_unlink`）で行う | T1 |
+| 6.1・`bios.md` 8 章 | パイプの、本物の HostFS で起こせない誤りはホストのテストで、SC-29 は確認用のアプリ `fileop` で、段の最中の Ctrl-C はブレークポイントで確かめる | T1 |
+| AD-32 | `/dev/led`・`/dev/dip` の状態は、FD の項目の中に 2 バイトで持つ（項目は 5 バイト） | T2 |
+| `syscall.md` 4.3 | `/dev/led` は、どの閉じ方でも書きかけの行を確定する。後始末と `k_fd_drop` は、確定の EINVAL を捨てる | T2 |
+| SC-33 | `mkdir` も、`rm` と同じく失敗の後も残りの引数を続ける | T2 |
+| SC-32 | `ls -1` では、`readdir` の途中のエラーの前に LF を補わない | T2 |
+| `syscall.md` 8 章 | `cp` は、先がデバイスなら `stat` でエラーにせず、`open` の結果に任せる | T2 |
+| SC-23 | `lrx_parse_dec` は 16 ビットで数え、10 倍する前に 6,553 と比べてあふれを防ぐ | T3 |
+| `syscall.md` 8 章 | 入力のエラーの後も続ける `grep`・`wc` は、読めなかったファイルも閉じる（`close` のエラーは出さない）。最初のエラーで終わる `head`・`hexdump` は閉じない | T3 |
+| SC-26・SC-27・SC-28 | `wc` は、ファイルの行を `close` の後に出す。`head` は、写す → 入力を閉じる → FD 1 を閉じる。`hexdump` は、16 バイトに満たない行を次のファイルへ持ち越す | T3 |
+| AB-09 | 数えるだけの変数を、定数でない値から定数まで数える `for` を書かない（SDCC 4.6.0 の誤りの実測） | T3 |
+| 6.1 | `syscall.md` 10 章の「試験用のデバイス」は、アプリの `read` の入口で長さを縮め、決めた後で `-EIO` を返して作る。`wc` の 8 桁は `lrx_format_dec` の値の差し替えで確かめる | T3 |
+| AD-33 | 利用者に出すエラーの文は 6 つの形だけ。表の行ごとに Z80 でテストする | T4 |
+| AD-34 | 操作マニュアルは `docs/manual.md` に日本語だけで書き、`console` の枠の例をテストが打って確かめる | T4 |
+
+### 出し方（Phase 4 のコードレビュー）
+
+1. 指摘（Critical → Major → Minor。書き方は共通の指示のとおり。コードの指摘には、誤って動く入力か、再現の手順を付けてください）
+2. 「選んだ点」への意見（担当の行）
+3. 確かめたが問題が無かった主な点
+4. Phase 4 を閉じて（v0.4.0）、Phase 5a に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）

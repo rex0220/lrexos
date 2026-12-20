@@ -4,11 +4,13 @@
 // - アプリの libc の関数の入口で止め、呼ばずに負の値を返したことにする（returnNow・failAt。本物の HostFS では
 //   起こせないエラーを起こす。docs/architecture.md の 6.1）。引数を集める（recordHl）。Ctrl-C を送る（breakAt）。
 // - HostFS の中身を読む（readFile・usedBytes）。容量を使い切る（fillFs）。
+// - アプリの関数の中の call の戻り先を探す（callReturn。呼んだ関数の戻り値を、戻った所で読む）。
 import { expect } from 'vitest';
 import { Kernel } from './kernel';
 import { LrexMachine, lf } from './machine';
 import { HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_TOTAL_BYTES } from '@z80-lens/hostfs';
 import type { HostFs } from '@z80-lens/hostfs';
+import type { CApp } from './apps';
 
 export function bytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -96,6 +98,25 @@ export function recordHl(machine: LrexMachine, app: { symbol(name: string): numb
     ],
   ]);
   return { hooks, values };
+}
+
+/**
+ * アプリの関数 caller の中にある、callee を呼ぶ `call`（`CD` と番地）の、戻り先の番地。ちょうど 1 つでなければ失敗にする。
+ * caller の終わりは、番地が次に大きい記号とする。イメージは LRX の 32 バイトのヘッダの後で、0x0100 に置かれる。
+ */
+export function callReturn(app: CApp, caller: string, callee: string): number {
+  const start = app.symbol(caller);
+  const target = app.symbol(callee);
+  const end = Math.min(...[...app.symbols.values()].filter((address) => address > start));
+  const found: number[] = [];
+  for (let address = start; address + 3 <= end; address++) {
+    const at = 32 + address - 0x0100;
+    if (app.lrx[at] === 0xcd && ((app.lrx[at + 1] ?? 0) | ((app.lrx[at + 2] ?? 0) << 8)) === target) {
+      found.push(address + 3);
+    }
+  }
+  expect(found.length).toBe(1);
+  return found[0] ?? 0;
 }
 
 /** at の n 回目（1 から）に着いたら、Ctrl-C（UART の Break）を送るフック。 */

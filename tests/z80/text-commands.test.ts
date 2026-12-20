@@ -327,7 +327,7 @@ describe('wc（SC-26。要件 8.2、FS-05）', () => {
     });
   }, 60_000);
 
-  it('8 桁を超える数は、幅を広げて切らない（lrx_format_dec の入口で、値を差し替えて確かめる）', () => {
+  it('7 桁を超える数（8 桁と 10 桁）は、幅を広げて切らない（lrx_format_dec の入口で、値を差し替えて確かめる）', () => {
     // 8 桁の数は、1 MiB のファイルを 10 個以上数えると出るが、テストでは時間がかかりすぎる（1 MiB で約 3.4 億
     // T ステート）。数の 99 と 98 を、書く前に 12,345,678 と 4,294,967,295 に変える（value はスタックの 4 バイト）
     const machine = bootHome(fsWith({ '/home/f': new Uint8Array(99).fill(0x0a), '/home/g': new Uint8Array(98).fill(0x20) }));
@@ -551,6 +551,10 @@ describe('hexdump（SC-28。要件 8.2）', () => {
       output: `${dump(a)}hexdump: I/O error\n${HOME}`,
       status: 1,
     });
+    // 入力のエラー（missing）の後に、持ち越した 3 バイトの行を出すのが失敗する（/dev/led は数でない行が EINVAL）:
+    // 出力のエラーの文だけを出して 1（SC-28。要件 ERR-05）
+    expect(runWithStatus(machine, 'hexdump c missing > /dev/led')).toEqual({ output: `hexdump: Invalid argument\n${HOME}`, status: 1 });
+    expect(machine.board.leds.getState().value).toBe(0);
     expect(machine.fs?.handles()).toEqual([]);
   });
 });

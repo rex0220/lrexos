@@ -23,6 +23,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | `docs/codex-review-prompt.md` | Codex に独立したレビューを頼む文 | — |
 | `docs/gemini-handoff-*.md` | Gemini への報告と、決めてほしいこと（Phase の区切りごと） | — |
 | `docs/LrexOS-development-plan-v0.4.md` | 計画書（ベースライン。書き換えない） | — |
+| `docs/qiita-lrexos-spec.md` | Qiita 向けの仕様の紹介記事（正本ではない。食い違ったら記事を直す） | — |
 
 - 食い違ったときは、要件 → 各設計書 → 計画書の順に優先する。食い違いを見つけたら、黙って片方に合わせず、直して報告する。
 

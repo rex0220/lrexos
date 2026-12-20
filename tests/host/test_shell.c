@@ -753,8 +753,10 @@ TEST(external_command_errors)
 
 TEST(external_command_with_the_longest_name)
 {
-    /* 127 バイトの名前（/ が無い）: /bin/ を足すと 132 バイト。置き場所（133 バイト）からあふれない */
-    char line[K_LINE_MAX + 2];
+    /* 127 バイトの名前（/ が無い）: /bin/ を足すと 132 バイト。置き場所（133 バイト）からあふれない。
+     * line は名前と NUL、text は名前と CR と NUL のちょうどの大きさ（GCC の -Wformat-truncation が、
+     * 配列の大きさから、切れないことを確かめられる） */
+    char line[K_LINE_MAX + 1];
     char text[K_LINE_MAX + 2];
     char expected[512];
     memset(line, 'b', K_LINE_MAX);

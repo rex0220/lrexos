@@ -35,11 +35,29 @@
 #define PORT_HOSTFS_ARG2    0x48
 #define PORT_HOSTFS_ARG3    0x49
 
-#define HOSTFS_STATUS_OK 0x00 /* 成功。HostFS が無いポートは 0xFF を返す */
+#define HOSTFS_STATUS_OK    0x00 /* 成功。HostFS が無いポートは 0xFF を返す */
+#define HOSTFS_STATUS_ERROR 0x01 /* 失敗。ERROR にコードがある */
 
+/* ERROR の 0x01〜0x7F は LrexOS のエラー番号と同じ値。0x80 以上は手順の誤り（BIOS は EIO にする） */
+#define HOSTFS_ERROR_PROTOCOL 0x80
+
+/* コマンド（docs/hostfs-protocol.md の 4.1） */
 #define HOSTFS_CMD_RESET       0x01
 #define HOSTFS_CMD_GET_VERSION 0x02
+#define HOSTFS_CMD_OPEN        0x03
+#define HOSTFS_CMD_CLOSE       0x04
+#define HOSTFS_CMD_READ        0x05
+#define HOSTFS_CMD_WRITE       0x06
+#define HOSTFS_CMD_STAT        0x08
+#define HOSTFS_CMD_UNLINK      0x09
+#define HOSTFS_CMD_MKDIR       0x0B
+#define HOSTFS_CMD_OPENDIR     0x0D
+#define HOSTFS_CMD_READDIR     0x0E
+#define HOSTFS_CMD_CLOSEDIR    0x0F
 
-#define HOSTFS_PROTOCOL_VERSION 1 /* この BIOS が話せるプロトコルの版 */
+#define HOSTFS_PROTOCOL_VERSION 1   /* この BIOS が話せるプロトコルの版 */
+#define HOSTFS_HANDLE_MAX       15  /* ハンドルは 0〜15 */
+#define HOSTFS_CHUNK            256 /* 1 回の READ・WRITE の最大の長さ */
+#define HOSTFS_RECORD_HEAD      5   /* STAT と READDIR の記録の先頭（種類 1 B と大きさ 4 B） */
 
 #endif

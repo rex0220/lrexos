@@ -1,6 +1,6 @@
 # BIOS / BSP 仕様
 
-版 0.8（Phase 1 Step 4、コードレビューの指摘を反映）　2026-12-19
+版 0.9（Phase 2 Step 2: `bios_fs_*` と転送の実装）　2026-12-20
 
 ## 0. この文書について
 
@@ -268,13 +268,15 @@ int16_t bios_fs_rmdir(const char *path);
 | `boards/z80-lens/console.c` | `bios_init`・`bios_console_*`（`__sfr` でポートを読む） |
 | `boards/z80-lens/devices.c` | `bios_info`・`bios_led_write`・`bios_dip_read` |
 | `boards/z80-lens/hostfs.c` | `bios_fs_*`（6 章）。接続したかどうかの印（1 バイト）だけを変数に持つ |
-| `boards/z80-lens/hostfs_xfer.s` | DATA とメモリの間の `INIR` / `OTIR`（BIOS の中だけで使う。`bios.h` に宣言しない） |
+| `boards/z80-lens/hostfs_xfer.s` | DATA とメモリの間の `INIR` / `OTIR`（BIOS の中だけで使う。`bios.h` に宣言せず、`hostfs.c` が宣言する）。1 回の長さは 0〜256（256 は B = 0、0 では実行しない）。256 を超える分は、`hostfs.c` がコマンドごとに分ける（6.5） |
 | `arch/z80/head.s` | `bios_reboot`・`bios_halt` |
 
 - SDCC の拡張（`__sfr __at`）とアセンブラは、この表のファイルだけで使う（architecture.md AD-01）。
 - BIOS の関数は、SDCC の呼び出しの約束（`abi-z80.md`）に従う普通の C の関数とする。IX を守る。
 - BIOS が使う OS のスタックは小さく保つ（大きな作業用のバッファを持たない。BD-06）。使用量は、OS のスタックの検査（architecture.md AD-03）に含めて測る。
 - Phase 1 は、Z80-Lens の `cpm` モードのボードで動かす（architecture.md 6.1）。UART・LED・DIP のポートは同じで、`0x40`〜`0x4F` は未接続（`0xFF`）なので、`bios_fs_connect` は「HostFS が無い」と答える。Phase 1 の BIOS は、コンソール・デバイス・初期化・再起動と、`bios_fs_connect`（6.2 の全体）を実装する。`bios_fs_connect` の「ある」と「版が合わない」の道は、RESET と GET_VERSION だけに答える試験用のデバイスを取り付けて確かめる（architecture.md 6.1）。`bios_fs_connect` のほかの `bios_fs_*` は、`bios.h` に宣言だけを置き、Phase 2 で実装する（Phase 1 では、どこからも呼ばない）。
+- Phase 2 で、`bios_fs_*` の全体と `hostfs_xfer.s` を実装した。Phase 2 からは、Z80-Lens の `lrexos` モードのボードで、本物の HostFS（Z80-Lens の `src/hostfs/`）とつないで動かす（architecture.md 6.1）。
+- `hostfs.c` の中の分け方（選んだ点）: パスを取るコマンド（OPEN・STAT・UNLINK・MKDIR・OPENDIR）は、接続とパスの長さの検査（ポートに触らない）→ LENGTH → OPEN だけ ARGUMENT の 4 バイト → `OTIR` でパス → COMMAND の 1 つの道を通る。ハンドルだけを取るコマンド（CLOSE・READDIR・CLOSEDIR）は、HANDLE → COMMAND。結果の変換（6.4 の上の表）も 1 か所に置く。
 
 ## 8. ホストのテスト用の BIOS
 
@@ -299,7 +301,7 @@ int16_t bios_fs_rmdir(const char *path);
 |---|---|---|
 | コンソール | Z80 | 起動の表示とプロンプト、入力のエコー、`rx_ready` での入力待ちの検出、Ctrl-C の 4 つの場合（先に打った文字がある・後に打つ・FIFO が満杯・続けて 2 回。architecture.md 3.6） |
 | LED・DIP | Z80 | `/dev/led` に書いた値が LED に出る、DIP の値が `/dev/dip` から読める |
-| 接続 | Z80 | HostFS がある（版 1）・無い（`cpm` モードのボード）・版が合わない（試験用のデバイス）の 3 つで、起動の表示とファイルの操作の結果（`EIO`）が合う。版 0 と答えるデバイスは、「無い」と同じ表示になる。転送の途中で `reboot` しても接続できる（BD-05） |
+| 接続 | Z80 | HostFS がある（版 1）・無い（HostFS をつながないボード）・版が合わない（試験用のデバイス）の 3 つで、起動の表示とファイルの操作の結果（`EIO`）が合う。版 0 と答えるデバイスは、「無い」と同じ表示になる。転送の途中で `reboot` しても接続できる（BD-05） |
 | 転送 | Z80 | 長さ 0・1・255・256・257・512・32,767・32,768 の read と write。短い READ、ファイルの終わり、`INIR` / `OTIR` の B = 0（hostfs-protocol.md 11 章） |
 | 分けた転送 | Z80 | 空きが 255・256・257 バイトのときの 512 バイトの書き込みで、書けた合計が返る（BD-07） |
 | エラーの変換 | Z80 | 6.4 の表の各行。試験用のデバイスで、範囲の外の値（HANDLE が 16、READ の長さが求めた長さより長い、WRITE の長さが 0・送った長さより長い、STAT の長さが 5 でない、READDIR の長さが 69、種類が 3、ERROR が `0x80`）を返させ、`-EIO` になり、OS のメモリが壊れないこと |
@@ -308,7 +310,8 @@ int16_t bios_fs_rmdir(const char *path);
 | 共通の部分 | ホスト | テスト用の BIOS で、短い読み書き・エラー・Break を起こし、カーネルの扱いを確かめる（8 章） |
 | 定数 | ホスト | `BIOS_NAME_MAX`・`BIOS_PATH_MAX`・`BIOS_IO_MAX`・`BIOS_O_*`・`BIOS_TYPE_*` が、要件とプロトコルの値と合う |
 
-- Z80 の BIOS の単体のテストは、試作（`prototypes/phase0/tests/xfer.test.ts`。Phase 1 で消した。git の履歴にある。`architecture.md` 0 章）と同じく、`bios_*` を呼ぶ小さな試験用のプログラムを Z80-Lens の core で動かして行う。
+- Z80 の BIOS の単体のテストは、試作（`prototypes/phase0/tests/xfer.test.ts`。Phase 1 で消した。git の履歴にある。`architecture.md` 0 章）と同じく、`bios_*` を、テストから `.noi` の番地で直接呼んで行う。試作は試験用のプログラムをビルドしたが、Phase 2 からは、OS のイメージそのものの `bios_*` を、OS が入力を待っている間に呼ぶ（architecture.md 6.1 の「関数を直接呼ぶ」。OS に試験用のコードを足さない）。
+- 試験の相手は 2 つ: 本物の HostFS（`lrexos` モードのボード）と、答えを決められる試験用のデバイス（`cpm` モードのボード。HostFS が返さない値と、レジスタの書き忘れを確かめる）。
 
 ## 10. 判断の一覧
 
@@ -335,3 +338,4 @@ int16_t bios_fs_rmdir(const char *path);
 | 0.6 | 2026-12-19 | テスト用の BIOS に、接続の結果を決める部分と、テストへ戻った理由の区別を足した（8 章）。API は変えていない |
 | 0.7 | 2026-12-19 | 試作のフォルダーを消したことに合わせて、試作のパスに注を足した（9 章）。API は変えていない |
 | 0.8 | 2026-12-19 | Phase 1 のコードレビュー（architecture.md 付録 B.10）の指摘を反映した。接続で版 0 を読んだときの答えを書いた（6.2）。テストの観点に、版 0 のデバイスを足した（9 章）。API は変えていない |
+| 0.9 | 2026-12-20 | Phase 2 Step 2 で、`bios_fs_*` の全体と `hostfs_xfer.s` を実装した（7 章。`hostfs_xfer.s` の 1 回の長さは 0〜256、`hostfs.c` の中の分け方）。Z80 の BIOS のテストは、OS のイメージの `bios_*` をテストから直接呼ぶ形にした（9 章。試作は試験用のプログラムを作っていた）。「HostFS が無い」ボードの書き方を直した（9 章）。API は変えていない |

@@ -47,6 +47,7 @@ OS_DATA_LOC := 0xF000
 
 # ---- OS のモジュール（docs/architecture.md の 1.3）。head は、領域の並びを決めるので先頭に置く ----
 ARCH_ASM   := arch/z80/head.s arch/z80/helpers.s
+BOARD_ASM  := boards/z80-lens/hostfs_xfer.s
 BOARD_C    := boards/z80-lens/console.c boards/z80-lens/devices.c boards/z80-lens/hostfs.c
 KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c
 SHELL_C    := shell/shell.c shell/parse.c shell/builtins.c
@@ -55,7 +56,8 @@ COMMON_C   := $(KERNEL_C) $(SHELL_C)
 GENERATED_H := include/lrexos/version.h
 HEADERS     := $(wildcard include/lrexos/*.h kernel/*.h shell/*.h boards/z80-lens/*.h) $(GENERATED_H)
 
-KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
+KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOARD_C:%.c=$(OBJ)/%.rel) \
+               $(COMMON_C:%.c=$(OBJ)/%.rel)
 
 .DELETE_ON_ERROR:
 .PHONY: all kernel check check-size check-common check-warnings test-host link clean FORCE
@@ -154,7 +156,8 @@ HOST_SRC_tty   := kernel/tty.c kernel/klib.c
 HOST_SRC_error := kernel/error.c
 HOST_SRC_parse := shell/parse.c
 HOST_SRC_shell := $(COMMON_C)
-HOST_NAMES     := tty error parse shell
+HOST_SRC_bios  :=
+HOST_NAMES     := tty error parse shell bios
 HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%)
 
 define HOST_TEST_RULE

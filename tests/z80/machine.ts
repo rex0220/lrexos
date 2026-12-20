@@ -94,6 +94,36 @@ export interface RunResult {
   readonly halted: boolean;
 }
 
+/**
+ * 関数を直接呼んだときの戻り先（docs/architecture.md の 6.1）。アプリの領域の先頭で、Phase 2 では何も置かない。
+ * ここに置いたブレークポイントで止めるので、中身は実行しない。
+ */
+export const CALL_RETURN = 0x0100;
+
+/** 関数を直接呼ぶときの引数の置き場所（docs/abi-z80.md の 2.2。__sdcccall(1)）。 */
+export interface CallArgs {
+  readonly a?: number;
+  readonly hl?: number;
+  readonly de?: number;
+  /** 1 番目が A の関数の、8 ビットの 2 番目の引数（hl と一緒には指定できない）。 */
+  readonly l?: number;
+  /**
+   * スタックの引数（左の引数から順に）。各引数はバイトの並び（8 ビットは 1 バイト、16 ビットは 2 バイト、
+   * 32 ビットは 4 バイト。リトルエンディアン）。いちばん左の引数が、戻り先のすぐ上に来る。
+   */
+  readonly stack?: readonly (readonly number[])[];
+}
+
+export interface CallResult {
+  readonly a: number;
+  readonly de: number;
+  readonly hl: number;
+  /** DE を符号付きの 16 ビットとして読んだ値（int16_t の戻り値）。 */
+  readonly value: number;
+  /** 呼んでから戻るまでの T ステート。 */
+  readonly tStates: number;
+}
+
 export class LrexMachine {
   readonly board: Board;
   /** ボードにつないだ HostFS（ホスト側の入口で、中身を見たり変えたりする）。HostFS の無いボードでは undefined。 */
@@ -169,12 +199,7 @@ export class LrexMachine {
       }
       text += String.fromCharCode(...this.board.uart.takeOutput());
       if (summary.stopReason === 'unimplemented') {
-        const pc = this.board.cpu.pc;
-        const bytes = [0, 1, 2, 3].map((offset) => this.board.memory.peek((pc + offset) & 0xFFFF));
-        const hex = (value: number, width: number) => value.toString(16).toUpperCase().padStart(width, '0');
-        throw new Error(
-          `unimplemented opcode at 0x${hex(pc, 4)}: ${bytes.map((byte) => hex(byte, 2)).join(' ')}; output so far: ${JSON.stringify(text)}`,
-        );
+        throw this.unimplemented(text);
       }
       if (summary.stopReason === 'halted' || summary.stopReason === 'waiting') {
         this.output += text;
@@ -190,6 +215,101 @@ export class LrexMachine {
       }
     }
     throw new Error(`OS did not wait for input; output so far: ${JSON.stringify(text)}`);
+  }
+
+  /** Z80-Lens が実装していない命令に着いたときの誤り（番地とバイトを付ける）。 */
+  private unimplemented(text: string): Error {
+    const pc = this.board.cpu.pc;
+    const bytes = [0, 1, 2, 3].map((offset) => this.board.memory.peek((pc + offset) & 0xFFFF));
+    return new Error(
+      `unimplemented opcode at 0x${hex(pc, 4)}: ${bytes.map((byte) => hex(byte, 2)).join(' ')}; output so far: ${JSON.stringify(text)}`,
+    );
+  }
+
+  /**
+   * OS が入力を待っている間に、.noi の名前の関数を直接呼ぶ（docs/architecture.md の 6.1）。
+   * 引数は args の置き場所に置き、スタックは待っている OS の SP の下を使う。戻り先は CALL_RETURN。
+   * 戻ったら、SP が呼ぶ前の位置（スタックの引数を取り除いた位置）であることを確かめ、CPU のレジスタを
+   * 呼ぶ前の状態に戻す（OS は入力を待ち続ける）。メモリと HostFS の変化は残る。
+   * 関数が何かを出力したり、止まったり、limit の T ステートで戻らなかったりしたら、失敗にする。
+   */
+  call(name: string, args: CallArgs = {}, limit = 50_000_000): CallResult {
+    const cpu = this.board.cpu;
+    if (cpu.pc !== this.waitAddress) {
+      throw new Error(`call(${name}) needs the OS to be waiting for input`);
+    }
+    if (args.l !== undefined && args.hl !== undefined) {
+      throw new Error('l and hl cannot be used together');
+    }
+    const saved = cpu.getState();
+    const stackBytes = (args.stack ?? []).flat();
+    const argumentsAt = (saved.SP - stackBytes.length) & 0xFFFF;
+    if (stackBytes.length > 0) {
+      this.board.memory.load(argumentsAt, stackBytes);
+    }
+    const sp = (argumentsAt - 2) & 0xFFFF;
+    this.board.memory.load(sp, [CALL_RETURN & 0xFF, CALL_RETURN >> 8]);
+    const hl = args.hl ?? args.l ?? 0;
+    const de = args.de ?? 0;
+    cpu.setState({
+      A: args.a ?? 0,
+      H: (hl >> 8) & 0xFF,
+      L: hl & 0xFF,
+      D: (de >> 8) & 0xFF,
+      E: de & 0xFF,
+      PC: this.symbol(name),
+      SP: sp,
+    });
+
+    const breakpoints = new Set([CALL_RETURN]);
+    const step = this.trackStack ? { maxSteps: 1 } : { maxTStates: SLICE };
+    let tStates = 0;
+    let text = '';
+    while (cpu.pc !== CALL_RETURN) {
+      if (tStates >= limit) {
+        throw new Error(`${name} did not return within ${limit} T-states`);
+      }
+      const summary = runBatch(this.board, { ...step, breakpoints });
+      tStates += summary.tStates;
+      if (this.trackStack && summary.steps > 0) {
+        this.noteSp(cpu.getState().SP);
+      }
+      text += String.fromCharCode(...this.board.uart.takeOutput());
+      if (summary.stopReason === 'unimplemented') {
+        throw this.unimplemented(text);
+      }
+      if (summary.stopReason === 'halted' || summary.stopReason === 'waiting') {
+        throw new Error(`${name} halted; output so far: ${JSON.stringify(text)}`);
+      }
+    }
+    if (text !== '') {
+      throw new Error(`${name} wrote to the console: ${JSON.stringify(text)}`);
+    }
+    const state = cpu.getState();
+    if (state.SP !== saved.SP) {
+      throw new Error(
+        `${name} returned with SP 0x${hex(state.SP, 4)}, not 0x${hex(saved.SP, 4)}: check the arguments on the stack`,
+      );
+    }
+    cpu.setState(saved);
+    const result = (state.D << 8) | state.E;
+    return {
+      a: state.A,
+      de: result,
+      hl: (state.H << 8) | state.L,
+      value: result >= 0x8000 ? result - 0x10000 : result,
+      tStates,
+    };
+  }
+
+  /** メモリを読む（状態を変えない）。 */
+  peek(address: number, length: number): number[] {
+    return Array.from({ length }, (_, offset) => this.board.memory.peek((address + offset) & 0xFFFF));
+  }
+
+  /** メモリに書く。 */
+  poke(address: number, bytes: ArrayLike<number>): void {
+    this.board.memory.load(address, bytes);
   }
 
   /** 文字を打って、次の入力待ちまで動かす。出力は、改行を LF にそろえて返す。 */
@@ -269,6 +389,11 @@ export class LrexMachine {
   stackUsed(): number {
     return Math.max(this.stackUsedByFill(), this.trackStack ? this.deepestBySp : 0);
   }
+}
+
+/** 16 進の文字列（大文字、width 桁）。 */
+function hex(value: number, width: number): string {
+  return value.toString(16).toUpperCase().padStart(width, '0');
 }
 
 /** 改行を LF にそろえる。 */

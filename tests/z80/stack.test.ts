@@ -8,6 +8,7 @@
 // 768 B（1 KiB の 75%）を超えたら失敗にする。測った値は build/stack.txt に書く（CI の記録に残す）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
+import { Bios, O, pattern } from './bios';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
 const STACK_SIZE = KSTACK_END - KSTACK_START;
@@ -105,6 +106,33 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     const first = round();
     expect(round()).toBe(first);
     expect(round()).toBe(first);
+  });
+
+  it('BIOS のファイルの関数（入力待ちの SP から直接呼ぶ。docs/bios.md の 7 章）', () => {
+    const machine = tracked();
+    const bios = new Bios(machine);
+    const fs = machine.fs;
+    if (fs === undefined) {
+      throw new Error('no HostFS');
+    }
+    expect(fs.writeFile('/f', pattern(600)).ok).toBe(true);
+    let handle = -1;
+    const scenes: readonly (readonly [string, () => void])[] = [
+      ['bios_fs_open', () => { handle = bios.open('/f', O.READ | O.WRITE); }],
+      ['bios_fs_read (512 B, 2 commands)', () => void bios.read(handle, 512)],
+      ['bios_fs_write (512 B, 2 commands)', () => void bios.write(handle, 512)],
+      ['bios_fs_close', () => void bios.close(handle)],
+      ['bios_fs_stat', () => void bios.stat('/f')],
+      ['bios_fs_opendir + readdir', () => { const dir = bios.opendir('/'); bios.readdir(dir); bios.closedir(dir); }],
+      ['bios_fs_mkdir', () => void bios.mkdir('/d')],
+    ];
+    for (const [name, action] of scenes) {
+      const used = measure(name, machine, action);
+      expect(used, name).toBeGreaterThan(0);
+      expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      expect(machine.spOutside, name).toBe(0);
+    }
+    expect(handle).toBe(0);
   });
 
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {

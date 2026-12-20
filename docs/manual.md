@@ -1,12 +1,13 @@
 # LrexOS 操作マニュアル（v0.4.0）
 
-版 0.3（Phase 4 Step 5）　2026-12-21
+版 0.4（Phase 4 Step 5）　2026-12-21
 
 ## 0. この文書について
 
 - LrexOS を使う人のための説明です。シェルの使い方、コマンド、リダイレクトとパイプ、デバイス、エラーの文、制約を書きます。
 - 動きの正本は設計書（`requirements.md`・`architecture.md`・`syscall.md` など）です。食い違ったら、この文書を直します（`architecture.md` AD-34）。
 - `console` の枠の例は、テスト（`tests/z80/manual.test.ts`）が、初期 FS で起動した OS に同じ行を打って、出力が同じことを確かめています。どの枠も、起動した直後（カレントディレクトリは `/`）から始まります。
+- **自分のファイルがある FS で例を打つときは、気をつけてください。** 例の中でファイルを作る・書く・消す行（`/home` の `fruits.txt`・`copy.txt`・`hello.txt`・`n.txt`・`a.txt`・`b.txt` など）は、同じ名前のファイルがあれば、それを書き換えたり、消したりします。初期 FS と違う状態では、出力も変わることがあります。自分のファイルと重ならない名前で試してください。ファイルを変えるエラーの例は、どの状態でもエラーになる名前（`/dev/nosuch`・`/`）にしています。6 章の `nosuch` と `/home/readme.txt` は、その名前のプログラムがあれば、それを動かします。
 - v0.4.0 では、Z80-Lens の画面に LrexOS モードはまだありません（画面に出すのは v0.5.0 から。要件 REL-07）。ファイルの Import・Export の画面も v0.5.0 からです。
 
 ## 1. 起動とプロンプト
@@ -209,7 +210,7 @@ lrex:/home$ echo one > n.txt
 lrex:/home$ echo two >> n.txt
 lrex:/home$ wc < n.txt
       2       2       8
-lrex:/home$ cat < nosuch.txt > out.txt
+lrex:/home$ cat < /dev/nosuch > out.txt
 cat: No such file or directory
 lrex:/home$ ls
 n.txt  readme.txt
@@ -327,7 +328,7 @@ lrex:/$ /bin/cat /home/nosuch
 cat: No such file or directory
 lrex:/$ cd /home/readme.txt
 cd: Not a directory
-lrex:/$ rm /home
+lrex:/$ rm /
 rm: Is a directory
 lrex:/$ head -n x /home/readme.txt
 head: Invalid argument
@@ -393,3 +394,4 @@ lrex: cd: not allowed in a pipeline
 | 0.1 | 2026-12-21 | 初版（Phase 4 Step 5。v0.4.0 の範囲） |
 | 0.2 | 2026-12-21 | Codex のレビュー（`architecture.md` 付録 B.30）による。`>` のファイルはコマンドを動かす前に空になること（3.2・4.1。例を足した）、パイプの一時ファイルの名前の選び方・守り方・容量をまたぐ書き込み・約束しないこと（4.2。例を足した）、一時ファイルを読むために開けないとき（4.2・6 章）、最後の行が LF で終わらないときのコマンドごとの扱い（3.2）、同時に開くときの上限（7 章） |
 | 0.3 | 2026-12-21 | Codex の再レビュー（`architecture.md` 付録 B.31）による。4.2 の `rm` の例を外した（`/tmp/.pipe0` という名前の利用者のファイルがあると、それを消すため）。守るのはシェルが作った一時ファイルだけで、同じ形の名前の利用者のファイルは守らないことを書いた |
+| 0.4 | 2026-12-21 | Codex の再レビュー（2 回目。`architecture.md` 付録 B.32）による。初期 FS と違う状態で打つと、利用者のファイルを消したり上書きしたりするエラーの例を、どの状態でもエラーになる名前に替えた（4.1 の `cat < /dev/nosuch > out.txt`、6 章の `rm /`）。0 章に、自分のファイルがある FS で例を打つときの注意を書いた |

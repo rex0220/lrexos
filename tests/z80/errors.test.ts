@@ -43,52 +43,29 @@ function outFile(machine: LrexMachine, path = OUT): string | undefined {
   return read?.ok === true ? new TextDecoder().decode(read.value) : undefined;
 }
 
-/** 行の段ごとのコマンドの名前（リダイレクトの記号と名前を除いた最初の語。`""` は空）。行の誤りの行にも使う。 */
-function stageCommands(line: string): string[] {
-  const commands: string[] = [];
-  for (const stage of line.split('|')) {
-    const words = stage.split(' ').filter((word) => word !== '');
-    for (let index = 0; index < words.length; index++) {
-      const word = words[index] ?? '';
-      if (word === '<' || word === '>' || word === '>>') {
-        index++;
-        continue;
-      }
-      commands.push(word === '""' ? '' : word);
-      break;
-    }
-  }
-  return commands;
-}
-
 /**
- * 文の出所（AD-33 の表の種類）。名前の部分と文の部分に分け、文の部分は ERRTEXT・PARSE_TEXT・固定の部分から、
- * 名前の部分は、打った行の段のコマンドの名前か、その `/bin/<名前>` の名前から来ていることを確かめる（ファイルの
- * 名前などのほかの語は認めない。Codex E1-m01）。段を断る文の名前は、段のコマンドのうち cd・reboot だけ。当たらなければ 'bad'。
+ * 文の出所（AD-33 の表の種類）。文を、行ごとに書いた名前 name と文の部分に分け、文の部分が ERRTEXT・PARSE_TEXT・固定の
+ * 部分から来ていることを確かめる。名前は、行から読み直さない（シェルの語の分け方をテストに写さない。Codex A1-m02）。
+ * 行の誤りの名前は lrex、一時ファイルの誤りは pipe、段を断る文は cd か reboot。当たらなければ 'bad'。
  */
-function source(message: string, line: string): 'parse' | 'refused' | 'pipe' | 'name' | 'bad' {
-  const commands = stageCommands(line);
-  const names = [...commands, ...commands.filter((word) => word.startsWith('/bin/')).map((word) => word.slice(5))];
-  if (message.startsWith('lrex: ') && PARSE_TEXT.includes(message.slice(6))) {
+function source(message: string, name: string): 'parse' | 'refused' | 'pipe' | 'name' | 'bad' {
+  if (name === 'lrex' && message.startsWith('lrex: ') && PARSE_TEXT.includes(message.slice(6))) {
     return 'parse';
   }
-  const refused = /^lrex: (.*): not allowed in a pipeline$/.exec(message)?.[1];
-  if (refused !== undefined) {
-    return (refused === 'cd' || refused === 'reboot') && commands.includes(refused) ? 'refused' : 'bad';
+  if ((name === 'cd' || name === 'reboot') && message === `lrex: ${name}: not allowed in a pipeline`) {
+    return 'refused';
   }
-  if (message.startsWith('lrex: pipe: ') && ERRTEXT.includes(message.slice(12))) {
+  if (name === 'pipe' && message.startsWith('lrex: pipe: ') && ERRTEXT.includes(message.slice(12))) {
     return 'pipe';
   }
-  const text = ERRTEXT.find((candidate) => message.endsWith(`: ${candidate}`));
-  if (text === undefined) {
-    return 'bad';
-  }
-  return names.includes(message.slice(0, message.length - text.length - 2)) ? 'name' : 'bad';
+  return ERRTEXT.some((text) => message === `${name}: ${text}`) ? 'name' : 'bad';
 }
 
 interface Row {
   /** 打つ行 */
   line: string;
+  /** 文の名前の部分（AD-33: 打った名前か、コマンドの名前。行の誤りは lrex、一時ファイルの誤りは pipe） */
+  name: string;
   /** 端末に出る 1 行（LF を除く） */
   message: string;
   /** 終了コード（アプリが動かなければ undefined） */
@@ -104,74 +81,74 @@ const ROWS: readonly [string, readonly Row[]][] = [
   [
     'lrex: <行の誤りの文>（AD-18。5 種類。コマンドを実行しない）',
     [
-      { line: `echo "abc > ${OUT}`, message: 'lrex: unterminated quote', out: 'none' },
-      { line: `echo 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 > ${OUT}`, message: 'lrex: too many arguments', out: 'none' },
-      { line: `cat < a < b > ${OUT}`, message: 'lrex: too many redirections', out: 'none' },
-      { line: `echo a > ${OUT} <`, message: 'lrex: missing file name', out: 'none' },
-      { line: `> ${OUT}`, message: 'lrex: missing command', out: 'none' },
+      { line: `echo "abc > ${OUT}`, name: 'lrex', message: 'lrex: unterminated quote', out: 'none' },
+      { line: `echo 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 > ${OUT}`, name: 'lrex', message: 'lrex: too many arguments', out: 'none' },
+      { line: `cat < a < b > ${OUT}`, name: 'lrex', message: 'lrex: too many redirections', out: 'none' },
+      { line: `echo a > ${OUT} <`, name: 'lrex', message: 'lrex: missing file name', out: 'none' },
+      { line: `> ${OUT}`, name: 'lrex', message: 'lrex: missing command', out: 'none' },
     ],
   ],
   [
     'lrex: <名前>: not allowed in a pipeline（AD-24。どの段も実行しない）',
     [
-      { line: `ls | cd /home > ${OUT}`, message: 'lrex: cd: not allowed in a pipeline', out: 'none' },
-      { line: `reboot | cat > ${OUT}`, message: 'lrex: reboot: not allowed in a pipeline', out: 'none' },
+      { line: `ls | cd /home > ${OUT}`, name: 'cd', message: 'lrex: cd: not allowed in a pipeline', out: 'none' },
+      { line: `reboot | cat > ${OUT}`, name: 'reboot', message: 'lrex: reboot: not allowed in a pipeline', out: 'none' },
     ],
   ],
   [
     'lrex: pipe: <エラーの文>（AD-23。一時ファイルを作れない。出力のリダイレクトは先に開いている）',
-    [{ line: `echo a | cat > ${OUT}`, message: 'lrex: pipe: No such file or directory', out: 'empty', image: rootfsWithout('/tmp') }],
+    [{ line: `echo a | cat > ${OUT}`, name: 'pipe', message: 'lrex: pipe: No such file or directory', out: 'empty', image: rootfsWithout('/tmp') }],
   ],
   [
     '<名前>: <エラーの文>（リダイレクトを開く。AD-31。< は最初の段、>・>> は最後の段の打った名前）',
     [
-      { line: `cat < /home/nosuch > ${OUT}`, message: 'cat: No such file or directory', out: 'none' },
-      { line: `nosuch < /home/nosuch | cat > ${OUT}`, message: 'nosuch: No such file or directory', out: 'none' },
-      { line: 'nosuch | /bin/echo a > /dev/dip', message: '/bin/echo: Invalid argument', out: 'none' },
-      { line: 'echo a >> /nosuch/out', message: 'echo: No such file or directory', out: 'none' },
+      { line: `cat < /home/nosuch > ${OUT}`, name: 'cat', message: 'cat: No such file or directory', out: 'none' },
+      { line: `nosuch < /home/nosuch | cat > ${OUT}`, name: 'nosuch', message: 'nosuch: No such file or directory', out: 'none' },
+      { line: 'nosuch | /bin/echo a > /dev/dip', name: '/bin/echo', message: '/bin/echo: Invalid argument', out: 'none' },
+      { line: 'echo a >> /nosuch/out', name: 'echo', message: 'echo: No such file or directory', out: 'none' },
     ],
   ],
   [
     '<名前>: <エラーの文>（コマンドを探す・ローダー・組み込みコマンド。AD-28・AD-26。打った名前）',
     [
-      { line: `nosuch > ${OUT}`, message: 'nosuch: No such file or directory', out: 'empty' },
-      { line: `./nosuch > ${OUT}`, message: './nosuch: No such file or directory', out: 'empty' },
-      { line: `/home/readme.txt > ${OUT}`, message: '/home/readme.txt: Exec format error', out: 'empty' },
-      { line: `/home > ${OUT}`, message: '/home: Is a directory', out: 'empty' },
-      { line: `"" > ${OUT}`, message: ': Is a directory', out: 'empty' },
-      { line: `cd /home/readme.txt > ${OUT}`, message: 'cd: Not a directory', out: 'empty' },
-      { line: `cd /nosuch > ${OUT}`, message: 'cd: No such file or directory', out: 'empty' },
-      { line: 'echo 300 > /dev/led', message: 'echo: Invalid argument', out: 'none' },
-      { line: 'help > /dev/led', message: 'help: Invalid argument', out: 'none' },
-      { line: 'pwd > /dev/led', message: 'pwd: Invalid argument', out: 'none' },
+      { line: `nosuch > ${OUT}`, name: 'nosuch', message: 'nosuch: No such file or directory', out: 'empty' },
+      { line: `./nosuch > ${OUT}`, name: './nosuch', message: './nosuch: No such file or directory', out: 'empty' },
+      { line: `/home/readme.txt > ${OUT}`, name: '/home/readme.txt', message: '/home/readme.txt: Exec format error', out: 'empty' },
+      { line: `/home > ${OUT}`, name: '/home', message: '/home: Is a directory', out: 'empty' },
+      { line: `"" > ${OUT}`, name: '', message: ': Is a directory', out: 'empty' },
+      { line: `cd /home/readme.txt > ${OUT}`, name: 'cd', message: 'cd: Not a directory', out: 'empty' },
+      { line: `cd /nosuch > ${OUT}`, name: 'cd', message: 'cd: No such file or directory', out: 'empty' },
+      { line: 'echo 300 > /dev/led', name: 'echo', message: 'echo: Invalid argument', out: 'none' },
+      { line: 'help > /dev/led', name: 'help', message: 'help: Invalid argument', out: 'none' },
+      { line: 'pwd > /dev/led', name: 'pwd', message: 'pwd: Invalid argument', out: 'none' },
     ],
   ],
   [
     '<名前>: <エラーの文>（外部コマンドの入力・出力のエラー。SC-31・SC-21。コマンドの名前）',
     [
-      { line: `/bin/ls /nosuch > ${OUT}`, message: 'ls: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/cat /nosuch > ${OUT}`, message: 'cat: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/cp /nosuch /home/x > ${OUT}`, message: 'cp: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/rm /nosuch > ${OUT}`, message: 'rm: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/mkdir /home > ${OUT}`, message: 'mkdir: File exists', status: 1, out: 'empty' },
-      { line: '/bin/uname > /dev/led', message: 'uname: Invalid argument', status: 1, out: 'none' },
-      { line: '/bin/hello > /dev/led', message: 'hello: Invalid argument', status: 1, out: 'none' },
-      { line: `/bin/grep a /nosuch > ${OUT}`, message: 'grep: No such file or directory', status: 2, out: 'empty' },
-      { line: `/bin/wc /nosuch > ${OUT}`, message: 'wc: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/head /nosuch > ${OUT}`, message: 'head: No such file or directory', status: 1, out: 'empty' },
-      { line: `/bin/hexdump /nosuch > ${OUT}`, message: 'hexdump: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/ls /nosuch > ${OUT}`, name: 'ls', message: 'ls: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/cat /nosuch > ${OUT}`, name: 'cat', message: 'cat: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/cp /nosuch /home/x > ${OUT}`, name: 'cp', message: 'cp: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/rm /nosuch > ${OUT}`, name: 'rm', message: 'rm: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/mkdir /home > ${OUT}`, name: 'mkdir', message: 'mkdir: File exists', status: 1, out: 'empty' },
+      { line: '/bin/uname > /dev/led', name: 'uname', message: 'uname: Invalid argument', status: 1, out: 'none' },
+      { line: '/bin/hello > /dev/led', name: 'hello', message: 'hello: Invalid argument', status: 1, out: 'none' },
+      { line: `/bin/grep a /nosuch > ${OUT}`, name: 'grep', message: 'grep: No such file or directory', status: 2, out: 'empty' },
+      { line: `/bin/wc /nosuch > ${OUT}`, name: 'wc', message: 'wc: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/head /nosuch > ${OUT}`, name: 'head', message: 'head: No such file or directory', status: 1, out: 'empty' },
+      { line: `/bin/hexdump /nosuch > ${OUT}`, name: 'hexdump', message: 'hexdump: No such file or directory', status: 1, out: 'empty' },
     ],
   ],
   [
     '<名前>: Invalid argument（外部コマンドの引数の誤り。SC-24。何も読み書きしない）',
     [
-      { line: `/bin/ls / /home > ${OUT}`, message: 'ls: Invalid argument', status: 1, out: 'empty' },
-      { line: `/bin/cp /home/readme.txt > ${OUT}`, message: 'cp: Invalid argument', status: 1, out: 'empty' },
-      { line: `/bin/rm > ${OUT}`, message: 'rm: Invalid argument', status: 1, out: 'empty' },
-      { line: `/bin/mkdir > ${OUT}`, message: 'mkdir: Invalid argument', status: 1, out: 'empty' },
-      { line: `/bin/grep > ${OUT}`, message: 'grep: Invalid argument', status: 2, out: 'empty' },
-      { line: `/bin/head -n x /home/readme.txt > ${OUT}`, message: 'head: Invalid argument', status: 1, out: 'empty' },
-      { line: `/bin/head /home/readme.txt /home/readme.txt > ${OUT}`, message: 'head: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/ls / /home > ${OUT}`, name: 'ls', message: 'ls: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/cp /home/readme.txt > ${OUT}`, name: 'cp', message: 'cp: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/rm > ${OUT}`, name: 'rm', message: 'rm: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/mkdir > ${OUT}`, name: 'mkdir', message: 'mkdir: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/grep > ${OUT}`, name: 'grep', message: 'grep: Invalid argument', status: 2, out: 'empty' },
+      { line: `/bin/head -n x /home/readme.txt > ${OUT}`, name: 'head', message: 'head: Invalid argument', status: 1, out: 'empty' },
+      { line: `/bin/head /home/readme.txt /home/readme.txt > ${OUT}`, name: 'head', message: 'head: Invalid argument', status: 1, out: 'empty' },
     ],
   ],
 ];
@@ -208,27 +185,25 @@ describe('エラーの表示の一覧（docs/architecture.md の AD-33。要件 
     expect(PARSE_TEXT).toHaveLength(5);
     expect(ROWS).toHaveLength(KINDS.length);
     ROWS.forEach(([, rows], index) => {
-      for (const { line, message } of rows) {
+      for (const { message, name } of rows) {
         expect(message).toMatch(/^[\x20-\x7e]+$/);
-        expect(source(message, line), message).toBe(KINDS[index]);
+        expect(source(message, name), message).toBe(KINDS[index]);
       }
     });
     // 名前が lrex でも、名前の部分と文の部分で見分ける（Codex T4-m05。文の形だけでは出所を決められない）
     expect(source('lrex: No such file or directory', 'lrex')).toBe('name');
     expect(source('lrex: No such file or directory', 'cat')).toBe('bad');
-    expect(source('cat: I/O error', '/bin/cat /home/x')).toBe('name');
+    expect(source('cat: I/O error', 'cat')).toBe('name');
     expect(source('cat: Unknown text', 'cat')).toBe('bad');
-    expect(source('lrex: pipe: Unknown text', 'a | b')).toBe('bad');
-    expect(source('lrex: ls: not allowed in a pipeline', 'cd | cat')).toBe('bad');
-    // 名前の部分は、段のコマンドの名前だけ（Codex E1-m01）
-    expect(source('/nosuch: No such file or directory', '/bin/cat /nosuch')).toBe('bad');
-    expect(source('lrex: cat: not allowed in a pipeline', 'cd | cat')).toBe('bad');
-    expect(source('lrex: cd: not allowed in a pipeline', 'ls | cat /home/cd')).toBe('bad');
-    expect(source('out: Is a directory', 'echo a > out')).toBe('bad');
-    expect(source('echo: Is a directory', '> out echo a')).toBe('name');
-    expect(source('cat: No such file or directory', 'nosuch < f | cat > out')).toBe('name');
-    expect(stageCommands('nosuch < /home/nosuch | /bin/cat > /home/out')).toEqual(['nosuch', '/bin/cat']);
-    expect(stageCommands('"" > /home/out')).toEqual(['']);
-    expect(stageCommands('> /home/out')).toEqual([]);
+    expect(source('lrex: pipe: Unknown text', 'pipe')).toBe('bad');
+    expect(source('lrex: pipe: I/O error', 'lrex')).toBe('bad');
+    expect(source('lrex: unterminated quote', 'cat')).toBe('bad');
+    // 名前の部分は、行ごとに書いた名前だけ（Codex E1-m01・A1-m02）
+    expect(source('/nosuch: No such file or directory', 'cat')).toBe('bad');
+    expect(source('lrex: cat: not allowed in a pipeline', 'cat')).toBe('bad');
+    expect(source('lrex: cd: not allowed in a pipeline', 'reboot')).toBe('bad');
+    expect(source('cd: Is a directory', 'echo')).toBe('bad');
+    expect(source('out: Is a directory', 'echo')).toBe('bad');
+    expect(source(': Is a directory', '')).toBe('name');
   });
 });

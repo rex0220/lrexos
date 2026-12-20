@@ -34,6 +34,7 @@
  *   kind  FD_*
  *   mode  O_READ・O_WRITE（ディレクトリと一覧は 0）
  *   value ファイル・ディレクトリは HostFS のハンドル、デバイスは番号、一覧は次に返す番号（0〜4）
+ *   state デバイスの状態（/dev/led・/dev/dip。device.c が見る。AD-32）。開くときに 0 にする
  */
 typedef k_fd_entry_t fd_entry_t;
 
@@ -43,9 +44,12 @@ static uint16_t   pipe_marks; /* 守る一時ファイルの番号の印（ビ�
 
 static void fd_set(uint8_t fd, uint8_t kind, uint8_t mode, uint8_t value)
 {
-    fds[fd].kind = kind;
-    fds[fd].mode = mode;
-    fds[fd].value = value;
+    fd_entry_t *entry = &fds[fd];
+    entry->kind = kind;
+    entry->mode = mode;
+    entry->value = value;
+    entry->state.number = 0;
+    entry->state.flags = 0;
 }
 
 void k_fd_init(void)
@@ -98,7 +102,10 @@ static int16_t entry_close(fd_entry_t *entry)
     if (kind == FD_DIR) {
         return bios_fs_closedir(entry->value);
     }
-    return 0; /* tty・/dev/null・/dev の一覧と、空の項目（/dev/led の確定は Phase 4） */
+    if (kind == FD_DEVICE) {
+        return dev_close(entry->value, &entry->state); /* /dev/led の書きかけの行を確定する（4.3） */
+    }
+    return 0; /* /dev の一覧と、空の項目 */
 }
 
 /* close と closedir: FD の検査を通ったら、下の層の結果によらず FD を空ける（SC-17）。 */
@@ -127,7 +134,8 @@ static int16_t fd_io(uint8_t need, uint16_t fd, uint8_t *buf, uint16_t len)
     if (entry->kind == FD_FILE) {
         return need == O_READ ? bios_fs_read(entry->value, buf, len) : bios_fs_write(entry->value, buf, len);
     }
-    return need == O_READ ? dev_read(entry->value, buf, len) : dev_write(entry->value, buf, len);
+    return need == O_READ ? dev_read(entry->value, &entry->state, buf, len)
+                          : dev_write(entry->value, &entry->state, buf, len);
 }
 
 /* パスを path_buf へ解決し、`/dev` の表（op の列）の答えを返す（0 は `/dev` の外）。 */

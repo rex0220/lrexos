@@ -4,8 +4,9 @@
  * テスト用の BIOS のメモリの FS を、HostFS の代わりに使う（docs/bios.md の 8 章）。
  *
  * docs/syscall.md の 1.5（パスの解決）、1.6（FD、SC-03）、2 章（型と定数、SC-09）、3 章（各表の順、SC-04、SC-17）、
- * 4.1（`/dev` の表、SC-06、SC-07）、SC-20、9 章、10 章の「パスの解決」「FD」「open のフラグ」「/dev」。
- * 要件 FS-01、FS-02、SYS-05、SYS-06、DEV-01、DEV-04、DEV-06、ERR-05、MEM-05、BOOT-02、TST-01。
+ * 4.1（`/dev` の表、SC-06、SC-07）、4.3（/dev/led、SC-13）、4.4（/dev/dip）、SC-20、9 章、10 章の「パスの解決」「FD」
+ * 「open のフラグ」「/dev」「/dev/led」「/dev/dip」。
+ * 要件 FS-01、FS-02、SYS-05、SYS-06、DEV-01〜DEV-04、DEV-06、ERR-05、MEM-05、BOOT-02、TST-01、TST-02 の 9。
  */
 #include <lrexos/bios.h>
 #include <lrexos/errno.h>
@@ -603,16 +604,312 @@ TEST(dev_io)
     CHECK_INT(k_open("/dev/tty", O_WRITE), 4);
     CHECK_INT(write_text(4, "a\n"), 2);
     CHECK_BYTES(bios_test_output(), bios_test_output_length(), "a\r\n");
-    /* Phase 2: /dev/led と /dev/dip は、開けて閉じられるが、読み書きは ENOSYS（architecture.md の 10 章） */
+    /* /dev/led と /dev/dip も、HostFS に何も送らない（SC-06） */
     CHECK_INT(k_open("/dev/led", O_WRITE), 5);
-    CHECK_INT(write_text(5, "7\n"), -ENOSYS);
-    CHECK_INT(bios_test_led_writes(), 0);
+    CHECK_INT(write_text(5, "7\n"), 2);
     CHECK_INT(k_close(5), 0);
     CHECK_INT(k_open("/dev/dip", O_READ), 5);
-    CHECK_INT(k_read(5, buf, sizeof buf), -ENOSYS);
-    CHECK_INT(k_read(5, buf, 0), 0);
+    CHECK_INT(k_read(5, buf, sizeof buf), 2);
     CHECK_INT(k_close(5), 0);
     CHECK_INT(bios_test_fs_total_calls(), 0);
+}
+
+/* ---- /dev/led（4.3。要件 DEV-02。SC-13）---- */
+
+/* /dev/led を書くために開き、FD を返す */
+static int16_t led_open(void)
+{
+    return k_open("/dev/led", O_WRITE);
+}
+
+TEST(led_lines)
+{
+    start();
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "7\n"), 2);
+    CHECK_INT(bios_test_led(), 7);
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* 境界: 0・255。先頭の 0 は許す */
+    CHECK_INT(write_text(3, "0\n"), 2);
+    CHECK_INT(bios_test_led(), 0);
+    CHECK_INT(write_text(3, "255\n"), 4);
+    CHECK_INT(bios_test_led(), 255);
+    CHECK_INT(write_text(3, "007\n"), 4);
+    CHECK_INT(bios_test_led(), 7);
+    CHECK_INT(write_text(3, "000000255\n"), 10);
+    CHECK_INT(bios_test_led(), 255);
+    CHECK_INT(bios_test_led_writes(), 5);
+    /* 1 つの write に複数の正しい行。最後の行の値が残る */
+    CHECK_INT(write_text(3, "1\n2\n3\n"), 6);
+    CHECK_INT(bios_test_led(), 3);
+    CHECK_INT(bios_test_led_writes(), 8);
+    /* 空の行は何もしない */
+    CHECK_INT(write_text(3, "\n"), 1);
+    CHECK_INT(write_text(3, "\n\n"), 2);
+    CHECK_INT(bios_test_led_writes(), 8);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led_writes(), 8);
+}
+
+TEST(led_numbers_split_over_writes)
+{
+    start();
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "1"), 1);
+    CHECK_INT(write_text(3, "2"), 1);
+    CHECK_INT(bios_test_led_writes(), 0);
+    CHECK_INT(write_text(3, "8"), 1);
+    CHECK_INT(write_text(3, "\n"), 1);
+    CHECK_INT(bios_test_led(), 128);
+    /* 長さ 0 の write は状態を進めない（SC-04） */
+    CHECK_INT(write_text(3, "4"), 1);
+    CHECK_INT(k_write(3, (const uint8_t *)"9", 0), 0);
+    CHECK_INT(write_text(3, "\n"), 1);
+    CHECK_INT(bios_test_led(), 4);
+    CHECK_INT(bios_test_led_writes(), 2);
+}
+
+TEST(led_error_lines)
+{
+    static const char *const lines[] = {
+        "256\n", "2550\n", "99999\n", "x\n", "-1\n", "+1\n", " 1\n", "1 \n", "1\r\n", "1x\n", "\r\n", "\t\n",
+    };
+    size_t i;
+
+    start();
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "9\n"), 2);
+    for (i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+        CHECK_INT(write_text(3, lines[i]), -EINVAL);
+        CHECK_INT(bios_test_led(), 9); /* LED を変えない */
+    }
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* 誤りは、行を確定した write が返す（その前の write は長さを返す） */
+    CHECK_INT(write_text(3, "25"), 2);
+    CHECK_INT(write_text(3, "6"), 1);
+    CHECK_INT(write_text(3, "1"), 1); /* 誤りの後の数字は数えない */
+    CHECK_INT(write_text(3, "\n"), -EINVAL);
+    CHECK_INT(write_text(3, "x"), 1);
+    CHECK_INT(write_text(3, "\n"), -EINVAL);
+    /* EINVAL の後も、続けて書ける（行の先頭から） */
+    CHECK_INT(write_text(3, "8\n"), 2);
+    CHECK_INT(bios_test_led(), 8);
+    CHECK_INT(bios_test_led_writes(), 2);
+}
+
+TEST(led_stops_at_the_first_error_line)
+{
+    start();
+    CHECK_INT(led_open(), 3);
+    /* 誤りの行より前の行は出て、後の行は処理しない */
+    CHECK_INT(write_text(3, "5\nx\n7\n"), -EINVAL);
+    CHECK_INT(bios_test_led(), 5);
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* 状態は初めに戻っている: 続けて 7 と LF を書くと 7 */
+    CHECK_INT(write_text(3, "7\n"), 2);
+    CHECK_INT(bios_test_led(), 7);
+    /* 処理しなかった残りは、状態に残らない（close で 9 を確定しない） */
+    CHECK_INT(write_text(3, "x\n9"), -EINVAL);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led(), 7);
+    CHECK_INT(bios_test_led_writes(), 2);
+}
+
+TEST(led_every_split_of_one_sequence)
+{
+    /* 5・LF・x・LF・7・LF を、5 つの境のどこで分けても、最初の EINVAL で書くのをやめれば LED は 5（32 通り） */
+    static const char text[] = "5\nx\n7\n";
+    unsigned          mask;
+
+    for (mask = 0; mask < 32u; mask++) {
+        uint16_t start_at = 0;
+        uint16_t end;
+        int16_t  result = 0;
+
+        start();
+        CHECK_INT(led_open(), 3);
+        CHECK_INT(write_text(3, "99\n"), 3);
+        for (end = 1; end <= 6 && result >= 0; end++) {
+            if (end == 6 || ((mask >> (end - 1)) & 1u) != 0) {
+                result = k_write(3, (const uint8_t *)text + start_at, (uint16_t)(end - start_at));
+                if (result >= 0) {
+                    CHECK_INT(result, end - start_at);
+                }
+                start_at = end;
+            }
+        }
+        CHECK_INT(result, -EINVAL);
+        CHECK_INT(bios_test_led(), 5);
+        CHECK_INT(bios_test_led_writes(), 2);
+        CHECK_INT(k_close(3), 0);
+        CHECK_INT(bios_test_led(), 5);
+    }
+}
+
+TEST(led_close_ends_the_last_line)
+{
+    start();
+    /* 何も書いていなければ、何もしない */
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led_writes(), 0);
+    /* LF の無い正しい行は、close で出る */
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "42"), 2);
+    CHECK_INT(bios_test_led_writes(), 0);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led(), 42);
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* LF で終えた後の close は、何もしない */
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "4\n"), 2);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led(), 4);
+    CHECK_INT(bios_test_led_writes(), 2);
+    /* 誤りの行は EINVAL。LED を変えず、FD は空く（SC-17） */
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "300"), 3);
+    CHECK_INT(k_close(3), -EINVAL);
+    CHECK_INT(write_text(3, "1\n"), -EBADF);
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "x"), 1);
+    CHECK_INT(k_close(3), -EINVAL);
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(write_text(3, "1 "), 2);
+    CHECK_INT(k_close(3), -EINVAL);
+    CHECK_INT(bios_test_led(), 4);
+    CHECK_INT(bios_test_led_writes(), 2);
+    /* 開き直すと、状態は初めから（前の FD の書きかけを引き継がない） */
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led_writes(), 2);
+}
+
+TEST(led_state_is_per_fd)
+{
+    start();
+    CHECK_INT(led_open(), 3);
+    CHECK_INT(led_open(), 4);
+    CHECK_INT(write_text(3, "1"), 1);
+    CHECK_INT(write_text(4, "2\n"), 2);
+    CHECK_INT(bios_test_led(), 2);
+    CHECK_INT(write_text(4, "x"), 1);
+    CHECK_INT(write_text(3, "\n"), 1); /* FD 4 の誤りは、FD 3 の行に関わらない */
+    CHECK_INT(bios_test_led(), 1);
+    CHECK_INT(k_close(4), -EINVAL);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led(), 1);
+    CHECK_INT(bios_test_led_writes(), 2);
+}
+
+/* ---- /dev/dip（4.4。要件 DEV-03）---- */
+
+/*
+ * fd を、len バイト（1〜8）ずつ、終わり（0）まで読み、text（DIP_TEXT バイト）に NUL で終えて置く。読めた回数を返す。
+ * 終わらないときも 8 回で止める（text の外に書かない）。
+ */
+#define DIP_TEXT 72
+static int dip_read_all(uint16_t fd, uint16_t len, char *text)
+{
+    uint8_t chunk[8];
+    int     reads = 0;
+    size_t  used = 0;
+    int16_t result = 0;
+    CHECK(len >= 1 && len <= sizeof chunk);
+    while (reads < 8 && (result = k_read(fd, chunk, len)) > 0) {
+        CHECK(result <= (int16_t)len);
+        memcpy(text + used, chunk, (size_t)result);
+        used += (size_t)result;
+        reads++;
+    }
+    CHECK_INT(result, 0);
+    text[used] = 0;
+    return reads;
+}
+
+TEST(dip_values)
+{
+    static const struct {
+        uint8_t     value;
+        const char *text;
+    } cases[] = {
+        {0, "0\n"},     {9, "9\n"},     {10, "10\n"},   {42, "42\n"},   {99, "99\n"},
+        {100, "100\n"}, {105, "105\n"}, {250, "250\n"}, {255, "255\n"},
+    };
+    char   text[DIP_TEXT];
+    size_t i;
+
+    start();
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        bios_test_set_dip(cases[i].value);
+        CHECK_INT(k_open("/dev/dip", O_READ), 3);
+        CHECK_INT(dip_read_all(3, 8, text), 1);
+        CHECK(strcmp(text, cases[i].text) == 0);
+        CHECK_INT(k_close(3), 0);
+    }
+}
+
+TEST(dip_short_reads)
+{
+    char text[DIP_TEXT];
+
+    start();
+    /* 1 バイトずつでも、全部を受け取れる。その後は EOF のまま */
+    bios_test_set_dip(255);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(dip_read_all(3, 1, text), 4);
+    CHECK(strcmp(text, "255\n") == 0);
+    CHECK_INT(k_read(3, (uint8_t *)text, 8), 0);
+    CHECK_INT(k_close(3), 0);
+    /* 最初の read で値を決める: 途中でスイッチを変えても、残りは決めた値のもの */
+    bios_test_set_dip(123);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(k_read(3, (uint8_t *)text, 2), 2);
+    CHECK(memcmp(text, "12", 2) == 0);
+    bios_test_set_dip(7);
+    CHECK_INT(k_read(3, (uint8_t *)text, 8), 2);
+    CHECK(memcmp(text, "3\n", 2) == 0);
+    CHECK_INT(k_close(3), 0);
+}
+
+TEST(dip_zero_length_and_reopen)
+{
+    char text[DIP_TEXT];
+
+    start();
+    /* 長さ 0 の read は、値を読まない（SC-04） */
+    bios_test_set_dip(1);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(k_read(3, (uint8_t *)text, 0), 0);
+    bios_test_set_dip(2);
+    CHECK_INT(dip_read_all(3, 8, text), 1);
+    CHECK(strcmp(text, "2\n") == 0);
+    /* 読み終えた FD は、スイッチを変えても EOF。開き直すと読み直す */
+    bios_test_set_dip(3);
+    CHECK_INT(k_read(3, (uint8_t *)text, 8), 0);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(dip_read_all(3, 8, text), 1);
+    CHECK(strcmp(text, "3\n") == 0);
+    CHECK_INT(k_close(3), 0);
+}
+
+TEST(dip_state_is_per_fd)
+{
+    char text[DIP_TEXT];
+
+    start();
+    bios_test_set_dip(64);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(k_open("/dev/dip", O_READ), 4);
+    CHECK_INT(k_read(3, (uint8_t *)text, 1), 1);
+    bios_test_set_dip(32);
+    CHECK_INT(dip_read_all(4, 8, text), 1);
+    CHECK(strcmp(text, "32\n") == 0);
+    CHECK_INT(dip_read_all(3, 8, text), 1);
+    CHECK(strcmp(text, "4\n") == 0);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(k_close(4), 0);
 }
 
 /* ---- ファイルとディレクトリ（HostFS に渡す操作）---- */
@@ -906,6 +1203,17 @@ int main(void)
     RUN(dev_table_without_storage);
     RUN(dev_listing);
     RUN(dev_io);
+    RUN(led_lines);
+    RUN(led_numbers_split_over_writes);
+    RUN(led_error_lines);
+    RUN(led_stops_at_the_first_error_line);
+    RUN(led_every_split_of_one_sequence);
+    RUN(led_close_ends_the_last_line);
+    RUN(led_state_is_per_fd);
+    RUN(dip_values);
+    RUN(dip_short_reads);
+    RUN(dip_zero_length_and_reopen);
+    RUN(dip_state_is_per_fd);
     RUN(file_round_trip);
     RUN(file_short_io);
     RUN(directories);

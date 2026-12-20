@@ -153,9 +153,10 @@ describe('作るイメージ（AD-30、HP-10、要件 FS-08）', () => {
   it('今のリポジトリの rootfs/ と make apps のアプリから作った build/rootfs.json（make rootfs）', () => {
     const bytes = readFileSync(`${root}build/rootfs.json`);
     const text = bytes.toString('utf8');
-    const apps = ['hello', 'cat', 'ls'].map((name) => `${root}build/bin/${name}.lrx`);
+    const commands = ['cat', 'cp', 'hello', 'ls', 'mkdir', 'rm', 'uname'];
+    const apps = commands.map((name) => `${root}build/bin/${name}.lrx`);
     expect(buildFsImage(`${root}rootfs`, apps).text).toBe(text);
-    expect(paths(text)).toEqual(['/bin', '/bin/cat', '/bin/hello', '/bin/ls', '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
+    expect(paths(text)).toEqual(['/bin', ...commands.map((name) => `/bin/${name}`), '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
     expectSameThroughZ80Lens(bytes);
   });
 });

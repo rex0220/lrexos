@@ -20,7 +20,7 @@ import { O } from './bios';
 import { cApp } from './apps';
 import { Kernel } from './kernel';
 import { fsWithPrograms } from './lrx';
-import { LrexMachine, PROMPT, lf } from './machine';
+import { LrexMachine, PROMPT, VERSION, banner, lf } from './machine';
 import { HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_TOTAL_BYTES } from '@z80-lens/hostfs';
 import type { HostFs } from '@z80-lens/hostfs';
 
@@ -124,6 +124,22 @@ function recordHl(machine: LrexMachine, app: { symbol(name: string): number }, n
   return { hooks, values };
 }
 
+/** at の n 回目（1 から）に着いたら、Ctrl-C（UART の Break）を送るフック。 */
+function breakAt(machine: LrexMachine, at: number, n = 1): Map<number, () => void> {
+  let seen = 0;
+  return new Map([
+    [
+      at,
+      () => {
+        seen++;
+        if (seen === n) {
+          machine.board.uart.sendBreak();
+        }
+      },
+    ],
+  ]);
+}
+
 /** 待っている OS の FD 1 を閉じて、path を flags で開き直す（空いている最小の番号の 1 に入る）。 */
 function replaceStdout(machine: LrexMachine, path: string, flags: number): void {
   const k = new Kernel(machine);
@@ -185,10 +201,11 @@ describe('hello（要件 8.2。docs/syscall.md の 8 章）', () => {
 
   it('出力のエラー: "hello: <文>" を FD 2 に出して、1 で終わる（SC-21、SC-31。名前は打ち方によらず hello）', () => {
     const machine = boot();
-    // Phase 3 の /dev/led は、write が ENOSYS（docs/architecture.md の 10 章。Phase 4 で EINVAL になる）
+    // /dev/led は、最初の行（数でない）の LF の write が EINVAL（docs/syscall.md の 4.3。Phase 3 までは ENOSYS だった）
     replaceStdout(machine, '/dev/led', O.WRITE);
-    expect(runWithStatus(machine, 'hello')).toEqual({ output: `hello: Function not implemented\n${PROMPT}`, status: 1 });
-    expect(runWithStatus(machine, '/bin/hello a')).toEqual({ output: `hello: Function not implemented\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'hello')).toEqual({ output: `hello: Invalid argument\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, '/bin/hello a')).toEqual({ output: `hello: Invalid argument\n${PROMPT}`, status: 1 });
+    expect(machine.board.leds.getState().value).toBe(0);
     expect(machine.fs?.handles()).toEqual([]);
   });
 
@@ -242,17 +259,21 @@ describe('ls（要件 8.2、FS-07、CMD-03。docs/syscall.md の 8 章、SC-24�
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('無いパスは ENOENT。パスが 2 つ以上は、stat の前に EINVAL（Phase 3 は -1 もパス）。どれも 1 で終わる', () => {
+  it('無いパスは ENOENT。パスが 2 つ以上（-1 は数えない）は、stat の前に EINVAL。どれも 1 で終わる（SC-24、CMD-03）', () => {
     const machine = boot();
     const enoent = { output: `ls: No such file or directory\n${PROMPT}`, status: 1 };
     const einval = { output: `ls: Invalid argument\n${PROMPT}`, status: 1 };
     expect(runWithStatus(machine, 'ls /nosuch')).toEqual(enoent);
     expect(runWithStatus(machine, 'ls ""')).toEqual(enoent); // 空のパス
-    expect(runWithStatus(machine, 'ls -1')).toEqual(enoent); // -1 という名前（Phase 4 でオプションになる）
+    // 最初の引数でない -1 と、-1 でない - の引数は、名前（CMD-03。Phase 3 は、最初の -1 も名前だった）
+    expect(runWithStatus(machine, 'ls -1 -1')).toEqual(enoent);
+    expect(runWithStatus(machine, 'ls -l')).toEqual(enoent);
+    expect(runWithStatus(machine, 'ls -1x')).toEqual(enoent);
     const stats = failAt(machine, ls, '_stat', 0, 0);
     expect(runWithStatus(machine, 'ls / /bin', stats.hooks)).toEqual(einval);
     expect(runWithStatus(machine, 'ls /nosuch /x', stats.hooks)).toEqual(einval);
-    expect(runWithStatus(machine, 'ls -1 /', stats.hooks)).toEqual(einval);
+    expect(runWithStatus(machine, 'ls -1 / /bin', stats.hooks)).toEqual(einval);
+    expect(runWithStatus(machine, 'ls / -1', stats.hooks)).toEqual(einval);
     expect(stats.seen.count).toBe(0); // 何も調べずに終わった
   });
 
@@ -285,12 +306,15 @@ describe('ls（要件 8.2、FS-07、CMD-03。docs/syscall.md の 8 章、SC-24�
   });
 
   it('出力のエラーは、その場で文を出して 1 で終わる（SC-21。続きを読まない）', () => {
-    const machine = boot();
-    replaceStdout(machine, '/dev/led', O.WRITE);
+    // 最初の write から失敗する出力: 容量を使い切った FS の、大きさ 0 のファイル
+    const fs = programs({ '/home/f': [] });
+    fillFs(fs);
+    const machine = boot(fs);
+    replaceStdout(machine, '/home/f', O.WRITE);
     const reads = failAt(machine, ls, '_readdir', 0, 0);
-    expect(runWithStatus(machine, 'ls /', reads.hooks)).toEqual({ output: `ls: Function not implemented\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'ls /', reads.hooks)).toEqual({ output: `ls: No space left on device\n${PROMPT}`, status: 1 });
     expect(reads.seen.count).toBe(1);
-    expect(runWithStatus(machine, 'ls /home/readme.txt')).toEqual({ output: `ls: Function not implemented\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'ls /home/readme.txt')).toEqual({ output: `ls: No space left on device\n${PROMPT}`, status: 1 });
   });
 
   it('出力のエラーが 1 回だけでも、そこで止まる（区切りの空白、ファイルの名前。SC-21）', () => {
@@ -409,7 +433,7 @@ describe('cat（要件 8.2、FS-06。docs/syscall.md の 8 章「cat・cp の写
   it('出力のエラーは、その場で文を出して 1 で終わる（SC-21）', () => {
     const machine = boot();
     replaceStdout(machine, '/dev/led', O.WRITE);
-    expect(runWithStatus(machine, 'cat /home/readme.txt')).toEqual({ output: `cat: Function not implemented\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'cat /home/readme.txt')).toEqual({ output: `cat: Invalid argument\n${PROMPT}`, status: 1 });
   });
 
   it.each([255, 256, 257])('空きが %i バイトのとき、512 バイトのファイルは書けた分を残して、ENOSPC で 1 で終わる（FS-06）', (free) => {
@@ -584,22 +608,6 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
       ],
     ]);
     return { hooks, stages, unlinks };
-  }
-
-  /** at の n 回目（1 から）に着いたら、Ctrl-C（UART の Break）を送るフック。 */
-  function breakAt(machine: LrexMachine, at: number, n = 1): Map<number, () => void> {
-    let seen = 0;
-    return new Map([
-      [
-        at,
-        () => {
-          seen++;
-          if (seen === n) {
-            machine.board.uart.sendBreak();
-          }
-        },
-      ],
-    ]);
   }
 
   it('2 段・3 段・4 段。組み込みコマンドと外部コマンドの組み合わせ。行の後に一時ファイルとハンドルが残らない', () => {
@@ -924,5 +932,358 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
     expect(sizes).toEqual([HOST_FS_MAX_FILE_BYTES, HOST_FS_MAX_FILE_BYTES]);
     expect(tmpNames(fs)).toEqual([]);
     expect(machine.fs?.handles()).toEqual([]);
+  });
+});
+
+describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09、DEV-02、DEV-03、TST-02 の 3・7・9・11）', () => {
+  const cp = cApp('bin', 'cp');
+  const rm = cApp('bin', 'rm');
+  const mkdir = cApp('bin', 'mkdir');
+  const uname = cApp('bin', 'uname');
+
+  /** /bin に 7 本のコマンドを置き、/tmp と files を持つ HostFS（/home/readme.txt は "hi\n"）。 */
+  function seven(files: Readonly<Record<string, ArrayLike<number>>> = {}): HostFs {
+    return fsWithPrograms(
+      {
+        '/bin/hello': hello.lrx,
+        '/bin/ls': ls.lrx,
+        '/bin/cat': cat.lrx,
+        '/bin/cp': cp.lrx,
+        '/bin/rm': rm.lrx,
+        '/bin/mkdir': mkdir.lrx,
+        '/bin/uname': uname.lrx,
+        ...files,
+      },
+      ['/tmp'],
+    );
+  }
+
+  function exists(fs: HostFs, path: string): boolean {
+    return fs.stat(path).ok;
+  }
+
+  const text = (fs: HostFs, path: string) => new TextDecoder().decode(readFile(fs, path));
+  const led = (machine: LrexMachine) => machine.board.leds.getState().value;
+
+  describe('ls -1 とファイルの指定（SC-32。docs/syscall.md の 10 章）', () => {
+    it('1 行に 1 つずつ、-1 の無い形と同じ名前を同じ順に出す。空のディレクトリでは何も出さない', () => {
+      const machine = boot(seven());
+      const plain = runWithStatus(machine, 'ls /');
+      expect(plain).toEqual({ output: `bin  dev  home  tmp\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'ls -1 /')).toEqual({ output: `bin\ndev\nhome\ntmp\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'ls -1')).toEqual({ output: `bin\ndev\nhome\ntmp\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'ls -1 /bin')).toEqual({
+        output: `cat\ncp\nhello\nls\nmkdir\nrm\nuname\n${PROMPT}`,
+        status: 0,
+      });
+      expect(runWithStatus(machine, 'ls -1 /dev')).toEqual({ output: `dip\nled\nnull\ntty\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'ls -1 /tmp')).toEqual({ output: PROMPT, status: 0 });
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('ファイルとデバイスは、打たれたままの文字列を出す（-1 の有無によらない。デバイスを開かない）', () => {
+      const machine = boot(seven());
+      expect(machine.line('cd /home')).toBe('cd /home\nlrex:/home$ ');
+      for (const path of ['/home/readme.txt', 'readme.txt', './readme.txt', '../home/./readme.txt', '/dev/led', '/dev/led/']) {
+        for (const option of ['', '-1 ']) {
+          expect(runWithStatus(machine, `ls ${option}${path}`)).toEqual({ output: `${path}\nlrex:/home$ `, status: 0 });
+        }
+      }
+    });
+
+    it('readdir の途中のエラーでは、LF を補わない（名前の行は LF で終わっている）。出力のエラーは、その場で止まる', () => {
+      const machine = boot(seven());
+      const third = failAt(machine, ls, '_readdir', 3, EIO);
+      expect(runWithStatus(machine, 'ls -1 /', third.hooks)).toEqual({ output: `bin\ndev\nls: I/O error\n${PROMPT}`, status: 1 });
+      const newline = failAt(machine, ls, '_lrx_write_all', 2, EIO); // "bin" の後の LF
+      expect(runWithStatus(machine, 'ls -1 /', newline.hooks)).toEqual({ output: `binls: I/O error\n${PROMPT}`, status: 1 });
+      expect(newline.seen.count).toBe(2 + 4); // 2 回目で止まり、後の 4 回は lrx_perror が FD 2 に書いた分
+    });
+  });
+
+  describe('cp（SC-19、SC-24。docs/syscall.md の 8 章「cp のエラー」）', () => {
+    it('通常のファイルを写す（先を作るか、空にして書く）。バイナリと 512 バイトを超える大きさ。何も出さず 0 で終わる', () => {
+      const data = Uint8Array.from({ length: 1300 }, (_, index) => (index * 7) & 0xff);
+      const fs = seven({ '/home/data': data, '/home/long': new Uint8Array(4000).fill(0x41) });
+      const machine = boot(fs);
+      expect(runWithStatus(machine, 'cp /home/data /home/copy')).toEqual({ output: PROMPT, status: 0 });
+      expect(readFile(fs, '/home/copy')).toEqual(data);
+      expect(runWithStatus(machine, 'cp /home/readme.txt /home/long')).toEqual({ output: PROMPT, status: 0 });
+      expect(text(fs, '/home/long')).toBe('hi\n');
+      expect(machine.line('cd /home')).toBe('cd /home\nlrex:/home$ ');
+      expect(runWithStatus(machine, 'cp ../home/data ./x')).toEqual({ output: 'lrex:/home$ ', status: 0 });
+      expect(readFile(fs, '/home/x')).toEqual(data);
+      expect(runWithStatus(machine, 'cp readme.txt /dev/null')).toEqual({ output: 'lrex:/home$ ', status: 0 });
+      expect(runWithStatus(machine, 'cp readme.txt /dev/tty')).toEqual({ output: 'hi\nlrex:/home$ ', status: 0 });
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('引数の数の誤りは、何も調べずに EINVAL。元と先の誤り（ディレクトリ・デバイス・無い）は、その文で 1 で終わる', () => {
+      const fs = seven({ '/home/a': [0x61] });
+      const machine = boot(fs);
+      const stats = failAt(machine, cp, '_stat', 0, 0);
+      const einval = { output: `cp: Invalid argument\n${PROMPT}`, status: 1 };
+      for (const line of ['cp', 'cp /home/a', 'cp /home/a /home/b /home/c']) {
+        expect(runWithStatus(machine, line, stats.hooks), line).toEqual(einval);
+      }
+      expect(stats.seen.count).toBe(0);
+      const cases: readonly (readonly [string, string])[] = [
+        ['cp /home/missing /home/b', 'No such file or directory'],
+        ['cp /home /home/b', 'Is a directory'],
+        ['cp /dev/dip /home/b', 'Invalid argument'],
+        ['cp /dev /home/b', 'Is a directory'],
+        ['cp /home/a /home', 'Is a directory'],
+        ['cp /home/a /dev', 'Is a directory'],
+        ['cp /home/a /home/a/x', 'Not a directory'],
+        ['cp /home/a /nosuch/b', 'No such file or directory'],
+        ['cp /home/a /dev/dip', 'Invalid argument'],
+        ['cp /home/a /dev/nosuch', 'Invalid argument'],
+      ];
+      for (const [line, message] of cases) {
+        expect(runWithStatus(machine, line), line).toEqual({ output: `cp: ${message}\n${PROMPT}`, status: 1 });
+      }
+      expect(exists(fs, '/home/b')).toBe(false);
+      expect(text(fs, '/home/a')).toBe('a');
+      // 誤りの順（ERR-05）: 先のディレクトリは、元の open（シェルが書くために開いていて EBUSY）より先に見つかる
+      expect(runWithStatus(machine, 'cp /home/a /home >> /home/a')).toEqual({ output: `cp: Is a directory\n${PROMPT}`, status: 1 });
+      expect(runWithStatus(machine, 'cp /home/a /home/b >> /home/a')).toEqual({ output: `cp: Resource busy\n${PROMPT}`, status: 1 });
+      expect(text(fs, '/home/a')).toBe('a');
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('元と先が同じファイルなら EBUSY で、内容が残る。先が開かれていても EBUSY（SC-19）', () => {
+      const fs = seven({ '/home/a': Array.from(bytes('apple\n')), '/home/b': Array.from(bytes('banana\n')) });
+      const machine = boot(fs);
+      const busy = (cwd: string) => ({ output: `cp: Resource busy\n${cwd}`, status: 1 });
+      expect(machine.line('cd /home')).toBe('cd /home\nlrex:/home$ ');
+      const home = 'lrex:/home$ ';
+      expect(runWithStatus(machine, 'cp a a')).toEqual(busy(home));
+      expect(runWithStatus(machine, 'cp a ./a')).toEqual(busy(home));
+      expect(runWithStatus(machine, 'cp /home/a a')).toEqual(busy(home));
+      expect(text(fs, '/home/a')).toBe('apple\n');
+      expect(runWithStatus(machine, 'cp a b < b')).toEqual(busy(home));
+      expect(runWithStatus(machine, 'cp a b >> b')).toEqual(busy(home));
+      expect(text(fs, '/home/a')).toBe('apple\n');
+      expect(text(fs, '/home/b')).toBe('banana\n');
+      // 先が無ければ、シェルが作った空の先が残る
+      expect(runWithStatus(machine, 'cp a c >> c')).toEqual(busy(home));
+      expect(text(fs, '/home/c')).toBe('');
+      // 別の既存のファイルへは写せる
+      expect(runWithStatus(machine, 'cp a b')).toEqual({ output: home, status: 0 });
+      expect(text(fs, '/home/b')).toBe('apple\n');
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('Ctrl-C で終えても、先の名前は無くならない（先の open の前なら元のまま、直後なら空、一部を書いた後なら書けた分）', () => {
+      const data = Uint8Array.from({ length: 1000 }, (_, index) => index & 0xff);
+      // cp のシステムコール: 1 stat 元、2 stat 先、3 open 元、4 open 先、5 read、6 write、7 read ...
+      const cases: readonly (readonly [number, Uint8Array])[] = [
+        [4, bytes('old\n')],
+        [5, new Uint8Array(0)],
+        [7, data.slice(0, 512)],
+      ];
+      for (const [n, expected] of cases) {
+        const fs = seven({ '/home/a': data, '/home/b': Array.from(bytes('old\n')) });
+        const machine = boot(fs);
+        const hooks = breakAt(machine, cp.symbol('_lrx_syscall'), n);
+        expect(runWithStatus(machine, 'cp /home/a /home/b', hooks), `n ${n}`).toEqual({ output: `^C\n${PROMPT}`, status: EINTR });
+        expect(readFile(fs, '/home/b'), `n ${n}`).toEqual(expected);
+        expect(machine.fs?.handles()).toEqual([]);
+      }
+    });
+
+    it.each([255, 256, 257])('空きが %i バイトのとき、512 バイトのファイルは書けた分を残して、ENOSPC で 1 で終わる（TST-02 の 3）', (free) => {
+      const data = Uint8Array.from({ length: 512 }, (_, index) => (index * 3) & 0xff);
+      const fs = seven({ '/home/data': data });
+      fillFs(fs, free);
+      const machine = boot(fs);
+      const writes = recordHl(machine, cp, '_write');
+      expect(runWithStatus(machine, 'cp /home/data /home/out', writes.hooks)).toEqual({
+        output: `cp: No space left on device\n${PROMPT}`,
+        status: 1,
+      });
+      expect(readFile(fs, '/home/out')).toEqual(data.slice(0, free));
+      // 先（FD 4）への短い write の後に、残りを書いて ENOSPC。FD 2 は lrx_perror の文
+      expect(writes.values.filter((fd) => fd !== 2)).toEqual([4, 4]);
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+  });
+
+  describe('/dev/led と /dev/dip をコマンドで使う（docs/syscall.md の 4.3・4.4、10 章「出力の close のエラー」「出力のエラーの文」）', () => {
+    it('リダイレクトとパイプで LED に出し、DIP を読む', () => {
+      const fs = seven();
+      const machine = boot(fs);
+      expect(runWithStatus(machine, 'echo 7 > /dev/led')).toEqual({ output: PROMPT, status: undefined });
+      expect(led(machine)).toBe(7);
+      expect(runWithStatus(machine, 'echo 300 > /dev/led')).toEqual({ output: `echo: Invalid argument\n${PROMPT}`, status: undefined });
+      expect(runWithStatus(machine, 'echo 12 >> /dev/led')).toEqual({ output: PROMPT, status: undefined });
+      expect(led(machine)).toBe(12);
+      expect(runWithStatus(machine, 'echo 33 | cat | cat > /dev/led').output).toBe(PROMPT);
+      expect(led(machine)).toBe(33);
+      machine.board.dip.setValue(165);
+      expect(runWithStatus(machine, 'cat /dev/dip')).toEqual({ output: `165\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'cat < /dev/dip | cat > /dev/led').output).toBe(PROMPT);
+      expect(led(machine)).toBe(165);
+      expect(runWithStatus(machine, 'cat /dev/led')).toEqual({ output: `cat: Invalid argument\n${PROMPT}`, status: 1 });
+      expect(runWithStatus(machine, 'cp /dev/dip /home/x')).toEqual({ output: `cp: Invalid argument\n${PROMPT}`, status: 1 });
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('出力のエラーの文: hello・ls・uname を /dev/led に向けると、"<名前>: Invalid argument" で 1 で終わる', () => {
+      const machine = boot(seven());
+      for (const name of ['hello', 'ls /', 'uname']) {
+        const command = name.split(' ')[0] ?? '';
+        expect(runWithStatus(machine, `${name} > /dev/led`), name).toEqual({ output: `${command}: Invalid argument\n${PROMPT}`, status: 1 });
+      }
+      expect(led(machine)).toBe(0);
+    });
+
+    it('出力のエラーの文: 容量を使い切った FS の、大きさ 0 のファイルへの出力は、コマンドの write の ENOSPC で 1 で終わる', () => {
+      const fs = seven({ '/home/f': [] });
+      fillFs(fs);
+      const machine = boot(fs);
+      for (const [line, app] of [['hello > /home/f', hello], ['ls / > /home/f', ls], ['uname > /home/f', uname]] as const) {
+        const writes = recordHl(machine, app, '_write');
+        const command = line.split(' ')[0] ?? '';
+        // status 1 は、リダイレクトの open が通り、コマンドが動いて、自分で終わったこと
+        expect(runWithStatus(machine, line, writes.hooks), line).toEqual({
+          output: `${command}: No space left on device\n${PROMPT}`,
+          status: 1,
+        });
+        expect(writes.values.filter((fd) => fd !== 2)).toEqual([1]); // FD 1 への write が ENOSPC を返した（FD 2 は文）
+        expect(readFile(fs, '/home/f').length).toBe(0);
+      }
+    });
+
+    it('出力の close のエラー: LF の無い最後の行の誤りを、cat f > /dev/led と cp f /dev/led が同じに返す', () => {
+      const cases: readonly (readonly [string, number])[] = [
+        ['255', 0],
+        ['256', 1],
+        ['x', 1],
+        ['256\n', 1],
+        ['x\n7\n', 1],
+      ];
+      for (const [content, status] of cases) {
+        const fs = seven({ '/home/f': Array.from(bytes(content)) });
+        const machine = boot(fs);
+        for (const line of ['cat /home/f > /dev/led', 'cp /home/f /dev/led']) {
+          expect(runWithStatus(machine, 'echo 9 > /dev/led').output).toBe(PROMPT);
+          const command = line.split(' ')[0] ?? '';
+          const output = status === 0 ? PROMPT : `${command}: Invalid argument\n${PROMPT}`;
+          expect(runWithStatus(machine, line), `${JSON.stringify(content)} ${line}`).toEqual({ output, status });
+          expect(led(machine), `${JSON.stringify(content)} ${line}`).toBe(status === 0 ? 255 : 9);
+        }
+        expect(machine.fs?.handles()).toEqual([]);
+      }
+    });
+  });
+
+  describe('rm・mkdir・uname（SC-08、SC-24、SC-33）', () => {
+    it('rm は引数を順に消し、失敗しても残りを続けて、1 で終わる。成功は何も出さず 0', () => {
+      const fs = seven({ '/home/a': [1], '/home/b': [2], '/home/c': [3] });
+      const machine = boot(fs);
+      expect(runWithStatus(machine, 'rm /home/a /home/missing /home/b')).toEqual({
+        output: `rm: No such file or directory\n${PROMPT}`,
+        status: 1,
+      });
+      expect(exists(fs, '/home/a')).toBe(false);
+      expect(exists(fs, '/home/b')).toBe(false);
+      expect(runWithStatus(machine, 'rm')).toEqual({ output: `rm: Invalid argument\n${PROMPT}`, status: 1 });
+      expect(runWithStatus(machine, 'rm /home /dev/led /dev /home/c')).toEqual({
+        output: `rm: Is a directory\nrm: Invalid argument\nrm: Is a directory\n${PROMPT}`,
+        status: 1,
+      });
+      expect(exists(fs, '/home/c')).toBe(false);
+      // 開いているファイルは消せない（FS-09）
+      expect(runWithStatus(machine, 'rm /home/readme.txt < /home/readme.txt')).toEqual({ output: `rm: Resource busy\n${PROMPT}`, status: 1 });
+      expect(exists(fs, '/home/readme.txt')).toBe(true);
+      expect(runWithStatus(machine, 'rm -f')).toEqual({ output: `rm: No such file or directory\n${PROMPT}`, status: 1 });
+      expect(runWithStatus(machine, 'rm /home/readme.txt')).toEqual({ output: PROMPT, status: 0 });
+      expect(fs.list('/home')).toEqual({ ok: true, value: [] });
+      expect(machine.fs?.handles()).toEqual([]);
+    });
+
+    it('mkdir は引数の順に作り、失敗しても残りを続けて、1 で終わる', () => {
+      const fs = seven();
+      const machine = boot(fs);
+      expect(runWithStatus(machine, 'mkdir /home/w /home/w/x')).toEqual({ output: PROMPT, status: 0 });
+      expect(fs.list('/home/w/x')).toEqual({ ok: true, value: [] });
+      expect(runWithStatus(machine, 'mkdir /home/w /nosuch/y /dev/led /dev/z /home/z')).toEqual({
+        output: `mkdir: File exists\nmkdir: No such file or directory\nmkdir: File exists\nmkdir: Invalid argument\n${PROMPT}`,
+        status: 1,
+      });
+      expect(exists(fs, '/home/z')).toBe(true);
+      expect(runWithStatus(machine, 'mkdir')).toEqual({ output: `mkdir: Invalid argument\n${PROMPT}`, status: 1 });
+      expect(machine.line('cd /home/w')).toBe('cd /home/w\nlrex:/home/w$ ');
+      expect(runWithStatus(machine, 'mkdir ../v .')).toEqual({ output: 'mkdir: File exists\nlrex:/home/w$ ', status: 1 });
+      expect(exists(fs, '/home/v')).toBe(true);
+    });
+
+    it('uname は "LrexOS <版> z80" を出す。引数は無視する', () => {
+      const machine = boot(seven());
+      expect(runWithStatus(machine, 'uname')).toEqual({ output: `LrexOS ${VERSION} z80\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'uname -a x')).toEqual({ output: `LrexOS ${VERSION} z80\n${PROMPT}`, status: 0 });
+      expect(runWithStatus(machine, 'uname | cat')).toEqual({ output: `LrexOS ${VERSION} z80\n${PROMPT}`, status: 0 });
+    });
+  });
+
+  describe('消せなかった一時ファイルを、reboot の後に rm で消す（TST-02 の 11。docs/architecture.md の AD-23）', () => {
+    /**
+     * OS の bios_fs_close の入口で、/tmp/.pipe0 の、write（書く）か read（読む）のハンドルを閉じるのを、呼ばずに
+     * -EIO を返したことにする（HostFS にハンドルが残る。docs/syscall.md の SC-17）。
+     */
+    function failClose(machine: LrexMachine, fs: HostFs, writer: boolean) {
+      const seen = { count: 0 };
+      const hooks = new Map([
+        [
+          machine.symbol('_bios_fs_close'),
+          () => {
+            const handle = machine.board.cpu.getState().A;
+            const state = fs.handles().find((entry) => entry.handle === handle);
+            if (
+              seen.count === 0 &&
+              state?.kind === 'file' &&
+              state.path === '/tmp/.pipe0' &&
+              ((state.mode & O.WRITE) !== 0) === writer
+            ) {
+              seen.count++;
+              returnNow(machine, '_bios_fs_close', EIO);
+            }
+          },
+        ],
+      ]);
+      return { hooks, seen };
+    }
+
+    it('読み終えた一時ファイル: 消せない文が 1 回出て、残りの段は動く。reboot の後に rm で消せる', () => {
+      const fs = seven();
+      const machine = boot(fs);
+      const fail = failClose(machine, fs, false);
+      expect(runWithStatus(machine, 'echo a | cat | cat', fail.hooks).output).toBe(`lrex: pipe: Resource busy\na\n${PROMPT}`);
+      expect(fail.seen.count).toBe(1);
+      expect(fs.list('/tmp')).toEqual({ ok: true, value: [{ name: '.pipe0', kind: 'file', size: 2 }] });
+      expect(fs.handles().length).toBe(1);
+      // 起動し直す前は、残ったハンドルが消すのを止める（シェルはもう守っていない）
+      expect(runWithStatus(machine, 'rm /tmp/.pipe0')).toEqual({ output: `rm: Resource busy\n${PROMPT}`, status: 1 });
+      expect(runWithStatus(machine, 'reboot').output).toBe(banner('HostFS (protocol 1)'));
+      expect(fs.handles()).toEqual([]);
+      expect(runWithStatus(machine, 'rm /tmp/.pipe0')).toEqual({ output: PROMPT, status: 0 });
+      expect(fs.list('/tmp')).toEqual({ ok: true, value: [] });
+    });
+
+    it('書き終えた一時ファイル: 次の段は開けず（EBUSY）、消せない文と合わせて 2 回出る。reboot の後に rm で消せる', () => {
+      const fs = seven();
+      const machine = boot(fs);
+      const fail = failClose(machine, fs, true);
+      expect(runWithStatus(machine, 'echo a | cat', fail.hooks).output).toBe(
+        `lrex: pipe: Resource busy\nlrex: pipe: Resource busy\n${PROMPT}`,
+      );
+      expect(fail.seen.count).toBe(1);
+      expect(fs.list('/tmp')).toEqual({ ok: true, value: [{ name: '.pipe0', kind: 'file', size: 2 }] });
+      expect(runWithStatus(machine, 'reboot').output).toBe(banner('HostFS (protocol 1)'));
+      expect(runWithStatus(machine, 'rm /tmp/.pipe0')).toEqual({ output: PROMPT, status: 0 });
+      expect(fs.list('/tmp')).toEqual({ ok: true, value: [] });
+      expect(fs.handles()).toEqual([]);
+    });
   });
 });

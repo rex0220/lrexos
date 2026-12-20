@@ -17,7 +17,8 @@ const HELP = [
   '  echo [arg...]   print the arguments',
   '  reboot          restart the OS',
   'External commands (in /bin):',
-  '  ls [path]   cat [file...]   hello [arg...]',
+  '  ls [-1] [path]   cat [file...]   cp src dst   rm file...',
+  '  mkdir dir...   uname   hello [arg...]',
   'Redirection and pipes:',
   '  command < file   command > file   command >> file',
   '  command | command',
@@ -375,9 +376,13 @@ describe('組み込みコマンドの出力の道（docs/architecture.md の AD-
     expect(run(machine, 'help')).toBe(`help: Bad file descriptor\n${PROMPT}`);
     expect(run(machine, 'pwd')).toBe(`pwd: Bad file descriptor\n${PROMPT}`);
     expect(run(machine, 'cd /dev')).toBe(prompt('/dev')); // cd は書かない
-    // /dev/led の書き込みは Phase 4 まで（docs/architecture.md の 10 章）
+    // /dev/led: 正しい行は LED に出る。誤りの行は EINVAL（docs/syscall.md の 4.3。Phase 3 までは ENOSYS だった）
     expect(k.open('/dev/led', O.WRITE)).toBe(1);
-    expect(run(machine, 'echo 255')).toBe(`echo: Function not implemented\n${prompt('/dev')}`);
+    expect(run(machine, 'echo 255')).toBe(prompt('/dev'));
+    expect(machine.board.leds.getState().value).toBe(255);
+    expect(run(machine, 'echo 256')).toBe(`echo: Invalid argument\n${prompt('/dev')}`);
+    expect(run(machine, 'pwd')).toBe(`pwd: Invalid argument\n${prompt('/dev')}`);
+    expect(machine.board.leds.getState().value).toBe(255);
     expect(k.close(1)).toBe(0);
     // /dev/null は、すべてを受けて捨てる
     expect(k.open('/dev/null', O.WRITE)).toBe(1);

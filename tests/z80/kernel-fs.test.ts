@@ -1,5 +1,6 @@
 // パスの解決・FD の表・`/dev`・ファイルの API（k_*）を、Z80 で確かめる（docs/syscall.md の 1.5・1.6・3 章・
-// 4.1・9 章・10 章。要件 FS-01、FS-02、FS-04、SYS-05、SYS-06、DEV-01、DEV-06、ERR-05、BOOT-02、EXE-06）。
+// 4.1・4.3・4.4・9 章・10 章。要件 FS-01、FS-02、FS-04、SYS-05、SYS-06、DEV-01〜DEV-04、DEV-06、ERR-05、BOOT-02、
+// EXE-06、TST-02 の 9）。
 //
 // OS のイメージの k_* と path_resolve を、OS が入力を待っている間に、テストから直接呼ぶ（docs/architecture.md の
 // 6.1）。相手は、本物の HostFS（lrexos モード）、HostFS の無いボード、答えを決められる試験用の HostFS（cpm モード）。
@@ -303,19 +304,133 @@ describe('`/dev`（docs/syscall.md の 4.1。SC-06、SC-07。要件 DEV-01、DEV
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('/dev/null と、Phase 2 の /dev/led・/dev/dip（開けるが、読み書きは ENOSYS）', () => {
-    const { machine, k } = kernel();
+  it('/dev/null は、読むと EOF、書くと捨てて長さを返す', () => {
+    const { k } = kernel();
     expect(k.open('/dev/null', O.READ | O.WRITE | O.CREATE | O.TRUNC | O.APPEND)).toBe(3);
     expect(k.read(3, 10)).toBe(0);
     expect(k.write(3, 10)).toEqual({ value: 10, output: '' });
-    expect(k.open('/dev/led', O.WRITE)).toBe(4);
-    machine.poke(BUF, ascii('7\n'));
-    expect(k.write(4, 2).value).toBe(-errno('ENOSYS'));
-    expect(machine.board.leds.getState().value).toBe(0);
-    expect(k.close(4)).toBe(0);
-    expect(k.open('/dev/dip', O.READ)).toBe(4);
-    expect(k.read(4, 4)).toBe(-errno('ENOSYS'));
-    expect(k.close(4)).toBe(0);
+    expect(k.close(3)).toBe(0);
+  });
+});
+
+describe('/dev/led と /dev/dip（docs/syscall.md の 4.3・4.4、SC-13。要件 DEV-02、DEV-03、TST-02 の 9）', () => {
+  const EINVAL = -errno('EINVAL');
+
+  /** buf に text を置いて、fd に書く。 */
+  function write(k: Kernel, fd: number, text: string): number {
+    k.machine.poke(BUF, ascii(text));
+    return k.write(fd, text.length).value;
+  }
+
+  const led = (machine: LrexMachine) => machine.board.leds.getState().value;
+
+  it('行ごとに LED に出す。数は write に分かれてもよい。空の行は何もしない。先頭の 0 を許す', () => {
+    const { machine, k } = kernel();
+    expect(k.open('/dev/led', O.WRITE)).toBe(3);
+    expect(write(k, 3, '7\n')).toBe(2);
+    expect(led(machine)).toBe(7);
+    expect(write(k, 3, '25')).toBe(2);
+    expect(write(k, 3, '5')).toBe(1);
+    expect(led(machine)).toBe(7);
+    expect(write(k, 3, '\n')).toBe(1);
+    expect(led(machine)).toBe(255);
+    expect(write(k, 3, '\n\n')).toBe(2);
+    expect(led(machine)).toBe(255);
+    expect(write(k, 3, '007\n0\n')).toBe(6);
+    expect(led(machine)).toBe(0);
+    expect(write(k, 3, '1\n2\n')).toBe(4);
+    expect(led(machine)).toBe(2);
+    expect(k.close(3)).toBe(0);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('誤りの行（数字でない文字・256）は EINVAL で、LED を変えない。誤りの行より後は処理しない。続けて書ける', () => {
+    const { machine, k } = kernel();
+    expect(k.open('/dev/led', O.WRITE)).toBe(3);
+    expect(write(k, 3, '9\n')).toBe(2);
+    for (const line of ['256\n', '99999\n', 'x\n', '-1\n', ' 1\n', '1 \n', '1\r\n']) {
+      expect(write(k, 3, line), line).toBe(EINVAL);
+      expect(led(machine)).toBe(9);
+    }
+    // 誤りは、行を確定した write が返す
+    expect(write(k, 3, '2')).toBe(1);
+    expect(write(k, 3, '56')).toBe(2);
+    expect(write(k, 3, '\n')).toBe(EINVAL);
+    // 1 つの write の、誤りの行より前は出て、後は出ない。状態は初めに戻る
+    expect(write(k, 3, '5\nx\n7\n')).toBe(EINVAL);
+    expect(led(machine)).toBe(5);
+    expect(write(k, 3, '7\n')).toBe(2);
+    expect(led(machine)).toBe(7);
+    expect(k.close(3)).toBe(0);
+  });
+
+  it('5・LF・x・LF・7・LF を、どこで分けても、最初の EINVAL で書くのをやめれば LED は 5（32 通り）', () => {
+    const { machine, k } = kernel();
+    const text = '5\nx\n7\n';
+    for (let mask = 0; mask < 32; mask++) {
+      expect(k.open('/dev/led', O.WRITE)).toBe(3);
+      expect(write(k, 3, '99\n')).toBe(3);
+      let from = 0;
+      let result = 0;
+      for (let end = 1; end <= 6 && result >= 0; end++) {
+        if (end === 6 || ((mask >> (end - 1)) & 1) !== 0) {
+          result = write(k, 3, text.slice(from, end));
+          if (result >= 0) {
+            expect(result).toBe(end - from);
+          }
+          from = end;
+        }
+      }
+      expect(result, `mask ${mask}`).toBe(EINVAL);
+      expect(led(machine), `mask ${mask}`).toBe(5);
+      expect(k.close(3)).toBe(0);
+      expect(led(machine)).toBe(5);
+    }
+  });
+
+  it('close は書きかけの行を確定する。誤りの行なら EINVAL で、FD は空く', () => {
+    const { machine, k } = kernel();
+    expect(k.open('/dev/led', O.WRITE)).toBe(3);
+    expect(write(k, 3, '42')).toBe(2);
+    expect(led(machine)).toBe(0);
+    expect(k.close(3)).toBe(0);
+    expect(led(machine)).toBe(42);
+    for (const rest of ['300', 'x', '25 ']) {
+      expect(k.open('/dev/led', O.WRITE)).toBe(3);
+      write(k, 3, rest);
+      expect(k.close(3), rest).toBe(EINVAL);
+      expect(led(machine)).toBe(42);
+      expect(write(k, 3, '1\n')).toBe(-errno('EBADF'));
+    }
+  });
+
+  it('/dev/dip は、最初の read で値を決め、10 進と LF を順に返す。長さ 0 では読まない。開き直すと読み直す', () => {
+    const { machine, k } = kernel();
+    const read = (fd: number, length: number) => {
+      const value = k.read(fd, length);
+      return { value, text: value > 0 ? String.fromCharCode(...machine.peek(BUF, value)) : '' };
+    };
+    for (const [value, text] of [[0, '0\n'], [9, '9\n'], [10, '10\n'], [105, '105\n'], [255, '255\n']] as const) {
+      machine.board.dip.setValue(value);
+      expect(k.open('/dev/dip', O.READ)).toBe(3);
+      expect(read(3, 8)).toEqual({ value: text.length, text });
+      expect(read(3, 8).value).toBe(0);
+      expect(k.close(3)).toBe(0);
+    }
+    // 1 バイトずつ。途中でスイッチを変えても、残りは決めた値のもの
+    machine.board.dip.setValue(123);
+    expect(k.open('/dev/dip', O.READ)).toBe(3);
+    expect(k.read(3, 0)).toBe(0); // 値を読まない
+    machine.board.dip.setValue(234);
+    expect(read(3, 1)).toEqual({ value: 1, text: '2' });
+    machine.board.dip.setValue(1);
+    expect(read(3, 1)).toEqual({ value: 1, text: '3' });
+    expect(read(3, 1)).toEqual({ value: 1, text: '4' });
+    expect(read(3, 1)).toEqual({ value: 1, text: '\n' });
+    expect(read(3, 1).value).toBe(0);
+    expect(k.close(3)).toBe(0);
+    expect(k.open('/dev/dip', O.READ)).toBe(3);
+    expect(read(3, 8)).toEqual({ value: 2, text: '1\n' });
     expect(k.close(3)).toBe(0);
   });
 });

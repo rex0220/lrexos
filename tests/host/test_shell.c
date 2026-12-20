@@ -41,7 +41,8 @@
     "  echo [arg...]   print the arguments\r\n"             \
     "  reboot          restart the OS\r\n"                  \
     "External commands (in /bin):\r\n"                     \
-    "  ls [path]   cat [file...]   hello [arg...]\r\n"     \
+    "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\r\n" \
+    "  mkdir dir...   uname   hello [arg...]\r\n"                \
     "Redirection and pipes:\r\n"                           \
     "  command < file   command > file   command >> file\r\n" \
     "  command | command\r\n"
@@ -54,7 +55,8 @@
     "  echo [arg...]   print the arguments\n"             \
     "  reboot          restart the OS\n"                  \
     "External commands (in /bin):\n"                     \
-    "  ls [path]   cat [file...]   hello [arg...]\n"       \
+    "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n" \
+    "  mkdir dir...   uname   hello [arg...]\n"                \
     "Redirection and pipes:\n"                             \
     "  command < file   command > file   command >> file\n" \
     "  command | command\n"
@@ -1862,7 +1864,14 @@ TEST(builtins_with_devices_on_fd_1)
     CHECK_INT(builtin("help"), 0);
     CHECK_INT(k_close(1), 0);
     CHECK_INT(k_open("/dev/led", O_WRITE), 1);
-    CHECK_INT(builtin("echo 255"), -ENOSYS); /* Phase 4 まで（docs/architecture.md の 10 章） */
+    CHECK_INT(builtin("echo 255"), 0); /* Phase 4 Step 3 から（Phase 3 までは ENOSYS） */
+    CHECK_INT(bios_test_led(), 255);
+    CHECK_INT(builtin("echo 256"), -EINVAL); /* LED を変えない（docs/syscall.md の 4.3） */
+    CHECK_INT(builtin("echo 1 2"), -EINVAL);
+    CHECK_INT(builtin("pwd"), -EINVAL);
+    CHECK_INT(builtin("echo"), 0); /* 空の行 */
+    CHECK_INT(bios_test_led(), 255);
+    CHECK_INT(bios_test_led_writes(), 1);
     CHECK_INT(bios_test_output_length(), 0);
 }
 

@@ -24,14 +24,16 @@ describe('初期 FS（build/rootfs.json）', () => {
     const machine = boot();
     expect(machine.boot.text.replace(/\r\n/g, '\n')).toBe(banner('HostFS (protocol 1)'));
     expect(run(machine, 'ls')).toBe(`bin  dev  etc  home  tmp\n${PROMPT}`);
-    expect(run(machine, 'ls /bin')).toBe(`cat  hello  ls\n${PROMPT}`);
+    expect(run(machine, 'ls /bin')).toBe(`cat  cp  hello  ls  mkdir  rm  uname\n${PROMPT}`);
     expect(run(machine, 'ls /dev')).toBe(`dip  led  null  tty\n${PROMPT}`);
     expect(run(machine, 'ls /etc')).toBe(PROMPT);
     expect(run(machine, 'ls /tmp')).toBe(PROMPT);
     expect(run(machine, 'ls /home')).toBe(`readme.txt\n${PROMPT}`);
     expect(run(machine, 'cat /home/readme.txt')).toBe(`${README}${PROMPT}`);
     expect(run(machine, 'hello LrexOS')).toBe(`Hello from a C application!\nLrexOS\n${PROMPT}`);
-    expect(run(machine, 'help')).toContain('External commands (in /bin):\n  ls [path]   cat [file...]   hello [arg...]\n');
+    expect(run(machine, 'help')).toContain(
+      'External commands (in /bin):\n  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n  mkdir dir...   uname   hello [arg...]\n',
+    );
     expect(machine.fs?.handles()).toEqual([]);
   });
 

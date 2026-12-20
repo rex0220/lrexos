@@ -89,9 +89,19 @@ int16_t dev_path(uint8_t op);
 uint8_t dev_modes(uint8_t device);
 /* `/dev` の一覧の 1 件（種類はデバイス、大きさは 0） */
 void    dev_entry(uint8_t device, lrx_dirent_t *ent);
-/* デバイスの読み書き（len は 1〜32,767。tty と /dev/null。/dev/led・/dev/dip は Phase 4 まで -ENOSYS） */
-int16_t dev_read(uint8_t device, uint8_t *buf, uint16_t len);
-int16_t dev_write(uint8_t device, const uint8_t *buf, uint16_t len);
+/*
+ * デバイスの状態（FD ごと。docs/architecture.md の AD-32）。FD の項目の中に持ち、open で 0 に戻す。中身は device.c
+ * だけが見る（/dev/led は書きかけの行の数と印、/dev/dip は読んだ値と印と位置。docs/syscall.md の 4.3・4.4）。
+ */
+typedef struct {
+    uint8_t number;
+    uint8_t flags;
+} dev_state_t;
+/* デバイスの読み書き（len は 1〜32,767）。state は、その FD の状態 */
+int16_t dev_read(uint8_t device, dev_state_t *state, uint8_t *buf, uint16_t len);
+int16_t dev_write(uint8_t device, dev_state_t *state, const uint8_t *buf, uint16_t len);
+/* デバイスを閉じる: /dev/led の書きかけの行を確定する（誤りの行なら -EINVAL。4.3）。ほかは 0 */
+int16_t dev_close(uint8_t device, dev_state_t *state);
 
 /* ---- FD とファイルの API（kernel/fd.c。docs/syscall.md の 1.6・3 章・9 章）---- */
 /*
@@ -133,11 +143,15 @@ void    command_cleanup(void);
  * FD の項目を移す（リダイレクトとパイプ。docs/architecture.md の AD-31、AD-23）。シェルだけが使う。
  * 項目の持ち主は、いつも 1 つ（FD の表か、シェルの置き場のどちらか）。
  */
-/* FD の項目（種類・向き・値）。中身は kernel/fd.c だけが見る。種類が 0（空き）の項目は、何も持たない。 */
+/*
+ * FD の項目（種類・向き・値・デバイスの状態。AD-32）。中身は kernel/fd.c だけが見る（状態は device.c に渡す）。
+ * 種類が 0（空き）の項目は、何も持たない。項目を写すと、デバイスの状態も一緒に移る。
+ */
 typedef struct {
-    uint8_t kind;
-    uint8_t mode;
-    uint8_t value;
+    uint8_t     kind;
+    uint8_t     mode;
+    uint8_t     value;
+    dev_state_t state;
 } k_fd_entry_t;
 /* fd の項目を entry に移し、fd を空きにする。0 か、fd が 8 以上か空きなら -EBADF（entry は変えない）。 */
 int16_t k_fd_take(uint16_t fd, k_fd_entry_t *entry);

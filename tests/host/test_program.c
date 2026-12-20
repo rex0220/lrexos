@@ -5,8 +5,10 @@
  * レジスタ・スタック・32,767 バイトを超える読み込みは、Z80 の実行テスト（tests/z80/program.test.ts）が確かめる。
  *
  * docs/executable-format.md の 2 章・3 章・4 章（順 1〜18、EF-02〜EF-04、EF-06、EF-11、EF-12）・5 章（EF-09）・
- * 8 章の「ヘッダの検査」「検査の順」「壊さないこと」「引数」「繰り返し」。docs/architecture.md の AD-06、AD-27、AD-31。
- * docs/syscall.md の SC-14、SC-17。要件 EXE-02〜EXE-06、ERR-05、MEM-05、TST-01。
+ * 8 章の「ヘッダの検査」「検査の順」「壊さないこと」「引数」「繰り返し」。docs/architecture.md の AD-06、AD-27、AD-31、
+ * AD-32。
+ * docs/syscall.md の SC-14、SC-17、4.3・4.4（デバイスの状態。AD-32）。要件 EXE-02〜EXE-06、DEV-02、DEV-03、ERR-05、MEM-05、
+ * TST-01。
  */
 #include <lrexos/errno.h>
 #include <lrexos/lrx.h>
@@ -905,6 +907,78 @@ TEST(drop_ignores_close_errors_and_kinds)
     CHECK_INT(k_open("/dev/null", O_READ), 3); /* FD 3 は空いている */
 }
 
+/* ---- デバイスの状態は FD の項目と一緒に移り、どの閉じ方でも /dev/led を確定する（AD-32。syscall.md の 4.3・4.4）---- */
+
+static int16_t write_text(uint16_t fd, const char *text)
+{
+    return k_write(fd, (const uint8_t *)text, (uint16_t)strlen(text));
+}
+
+TEST(device_state_moves_with_the_entry)
+{
+    k_fd_entry_t entry;
+    uint8_t      buf[4];
+    start();
+    /* /dev/led: 書きかけの行の数が、移した先の FD で続く */
+    CHECK_INT(k_open("/dev/led", O_WRITE), 3);
+    CHECK_INT(write_text(3, "4"), 1);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    CHECK_INT(k_open("/dev/led", O_WRITE), 3); /* 新しく開いた FD は、初めの状態 */
+    k_fd_put(5, &entry);
+    CHECK_INT(write_text(5, "2\n"), 2);
+    CHECK_INT(bios_test_led(), 42);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* 誤りの印も移る */
+    CHECK_INT(write_text(5, "x"), 1);
+    CHECK_INT(k_fd_take(5, &entry), 0);
+    k_fd_put(1, &entry);
+    CHECK_INT(write_text(1, "\n"), -EINVAL);
+    /* /dev/dip: 読んだ値と位置が移る */
+    bios_test_set_dip(77);
+    CHECK_INT(k_open("/dev/dip", O_READ), 3);
+    CHECK_INT(k_read(3, buf, 1), 1);
+    bios_test_set_dip(11);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_put(0, &entry);
+    CHECK_INT(k_read(0, buf, sizeof buf), 2);
+    CHECK(memcmp(buf, "7\n", 2) == 0);
+    CHECK_INT(k_read(0, buf, sizeof buf), 0);
+}
+
+TEST(device_close_paths_end_the_led_line)
+{
+    k_fd_entry_t entry;
+    start();
+    /* 保留の出力を閉じる k_fd_drop: 書きかけの正しい行は LED に出る */
+    CHECK_INT(k_open("/dev/led", O_WRITE), 3);
+    CHECK_INT(write_text(3, "7"), 1);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_led(), 7);
+    CHECK_INT(bios_test_led_writes(), 1);
+    /* 誤りの行の EINVAL は捨てる（LED は変わらない） */
+    CHECK_INT(k_open("/dev/led", O_WRITE), 3);
+    CHECK_INT(write_text(3, "999"), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_drop(&entry);
+    CHECK_INT(bios_test_led(), 7);
+    /* 後始末: FD 3〜7 と、控えと違う FD 0〜2 を閉じるところで確定する */
+    k_fd_save();
+    CHECK_INT(k_close(1), 0);
+    CHECK_INT(k_open("/dev/led", O_WRITE), 1);
+    CHECK_INT(write_text(1, "12"), 2);
+    CHECK_INT(k_open("/dev/led", O_WRITE), 3);
+    CHECK_INT(write_text(3, "34"), 2);
+    CHECK_INT(k_open("/dev/led", O_WRITE), 4);
+    CHECK_INT(write_text(4, "-"), 1);
+    command_cleanup();
+    CHECK_INT(bios_test_led(), 12); /* FD 3・4 の後に FD 1 を閉じる。FD 4 の誤りは捨てる */
+    CHECK_INT(bios_test_led_writes(), 3);
+    CHECK_INT(k_open("/dev/null", O_READ), 3); /* どれも空いた */
+    CHECK_INT(write_text(1, "x\n"), 2); /* FD 1 は控えの tty に戻った */
+}
+
 int main(void)
 {
     RUN(loads_and_starts);
@@ -937,5 +1011,7 @@ int main(void)
     RUN(put_over_a_file_leaves_it_open);
     RUN(drop_closes_the_entry_outside_the_table);
     RUN(drop_ignores_close_errors_and_kinds);
+    RUN(device_state_moves_with_the_entry);
+    RUN(device_close_paths_end_the_led_line);
     return test_finish("test_program");
 }

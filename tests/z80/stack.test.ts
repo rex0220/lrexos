@@ -196,6 +196,21 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       ['k_opendir + k_readdir (/dev)', () => { fd = k.opendir('/dev'); k.readdir(fd); k.closedir(fd); }],
       ['k_unlink', () => void k.unlink('/f')],
       ['k_open (/dev error table)', () => void k.open('/dev/foo/x', O.READ)],
+      ['k_write + k_close (/dev/led)', () => {
+        fd = k.open('/dev/led', O.WRITE);
+        machine.poke(BUF, Array.from('12\n255\nx\n7', (c) => c.charCodeAt(0)));
+        k.write(fd, 8);
+        k.write(fd, 3);
+        k.close(fd);
+      }],
+      ['k_read (/dev/dip, 1 B each)', () => {
+        machine.board.dip.setValue(255);
+        fd = k.open('/dev/dip', O.READ);
+        while (k.read(fd, 1) > 0) {
+          // 終わりまで
+        }
+        k.close(fd);
+      }],
     ];
     for (const [name, action] of scenes) {
       const used = measure(name, machine, action);
@@ -305,13 +320,17 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('C のアプリの実行（crt0・libc・補助関数・ls・cat・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2）', () => {
+  it('C のアプリの実行（crt0・libc・補助関数・外部コマンド・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2・3）', () => {
     const machine = tracked({
       hostFs: fsWithPrograms(
         {
           '/bin/hello': cApp('bin', 'hello').lrx,
           '/bin/ls': cApp('bin', 'ls').lrx,
           '/bin/cat': cApp('bin', 'cat').lrx,
+          '/bin/cp': cApp('bin', 'cp').lrx,
+          '/bin/rm': cApp('bin', 'rm').lrx,
+          '/bin/mkdir': cApp('bin', 'mkdir').lrx,
+          '/bin/uname': cApp('bin', 'uname').lrx,
           '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
           '/bin/abi': cApp('test-apps', 'abi').lrx,
           '/bin/arith': cApp('test-apps', 'arith').lrx,
@@ -344,12 +363,29 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       ['pipe: cat < file | cat | cat > file', () => void machine.line('cat < /home/data | cat | cat > /home/piped')],
       ['pipe: echo | hello | cat (built-in stage)', () => void machine.line('echo a b | hello 1 2 | cat')],
       ['pipe: fileop (SC-29 EBUSY), stage error', () => void machine.line('nosuch | fileop t /tmp/.pipe0 u /tmp/.pipe1 | cat')],
+      ['command: ls -1 / and ls -1 /dev', () => {
+        machine.line('ls -1 /');
+        machine.line('ls -1 /dev');
+      }],
+      ['command: cp (1,300 B), cp (EBUSY)', () => {
+        machine.line('cp /home/data /home/copy2');
+        machine.line('cp /home/data /home/data');
+      }],
+      ['command: cp f /dev/led (close error)', () => void machine.line('cp /home/readme.txt /dev/led')],
+      ['command: mkdir (2), rm (3, one error)', () => {
+        machine.line('mkdir /home/w /home/w/x');
+        machine.line('rm /home/copy2 /home/nosuch /home/piped');
+      }],
+      ['command: uname, uname > /dev/led', () => {
+        machine.line('uname');
+        machine.line('uname > /dev/led');
+      }],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {
         const k = new Kernel(machine);
         expect(k.close(1)).toBe(0);
         expect(k.open('/dev/led', O.WRITE)).toBe(1);
-        expect(machine.line('hello')).toBe('hello\nhello: Function not implemented\nlrex:/$ ');
+        expect(machine.line('hello')).toBe('hello\nhello: Invalid argument\nlrex:/$ ');
       }],
     ];
     for (const [name, action] of scenes) {

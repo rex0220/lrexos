@@ -317,6 +317,9 @@ function names(directory: string): string[] {
   return existsSync(path) ? readdirSync(path).sort() : [];
 }
 
+/** make apps が作るアプリ（apps/hello と commands/ の外部コマンド。名前の順） */
+const APPS = ['cat', 'cp', 'hello', 'ls', 'mkdir', 'rm', 'uname'];
+
 /** 計画 16.3 の例（argc と argv を使わないので、warning 85 が出る）。 */
 const PLAN_EXAMPLE = '#include <stdio.h>\nint main(int argc, char **argv)\n{\n    puts("Hello, LrexOS!");\n    return 0;\n}\n';
 
@@ -325,9 +328,9 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     const at = place('apps');
     const run = make([...at.dirs, 'apps']);
     expect(run.status, run.output).toBe(0);
-    expect(names(`${at.out}/bin`)).toEqual(['cat.lrx', 'hello.lrx', 'ls.lrx']);
+    expect(names(`${at.out}/bin`)).toEqual(APPS.map((name) => `${name}.lrx`));
     expect(names(`${at.out}/link/bin`)).toEqual(
-      ['cat', 'hello', 'ls'].flatMap((name) => ['ihx', 'lk', 'map', 'noi'].map((kind) => `${name}.${kind}`)),
+      APPS.flatMap((name) => ['ihx', 'lk', 'map', 'noi'].map((kind) => `${name}.${kind}`)),
     );
     expect(names(`${at.obj}/bin`)).toEqual([]);
     // C のオブジェクトは、用途ごとの場所に置く（libc/ はアセンブラのオブジェクト。5 回目の再レビュー Q1-M02）
@@ -335,13 +338,13 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     expect(names(`${at.out}/libc`)).toEqual(['lrexos.lib']);
     // 作ったときの入力の一覧は、成果物と同じ置き場所の inputs/ に置く（AD-29）
     expect(names(`${at.out}/inputs/libc`)).toEqual(['lrexos.lib.list']);
-    expect(names(`${at.out}/inputs/bin`)).toEqual(['cat.lrx.list', 'hello.lrx.list', 'ls.lrx.list']);
+    expect(names(`${at.out}/inputs/bin`)).toEqual(APPS.map((name) => `${name}.lrx.list`));
     // もう一度動かしても、何も作らない（AD-29）
     const stamp = age(at);
     const again = make([...at.dirs, 'apps']);
     expect(again.status, again.output).toBe(0);
     expect(again.output).toContain('Nothing to be done');
-    for (const name of ['libc/lrexos.lib', 'bin/cat.lrx', 'bin/hello.lrx', 'bin/ls.lrx']) {
+    for (const name of ['libc/lrexos.lib', ...APPS.map((app) => `bin/${app}.lrx`)]) {
       expect(statSync(`${root}${at.out}/${name}`).mtimeMs, name).toBe(stamp);
     }
     // ライブラリからは、使った関数のオブジェクトだけが入る（AB-08）
@@ -764,12 +767,12 @@ describe('初期 FS（docs/architecture.md の AD-30。要件 FS-08、CMD-04）'
     const at = place('rootfs');
     const all = make([...at.dirs, 'apps']);
     expect(all.status, all.output).toBe(0);
-    // hello だけにして作り直す（cat.lrx・ls.lrx は build/bin に残っている）
+    // hello だけにして作り直す（ほかの .lrx は build/bin に残っている）
     const run = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'rootfs']);
     expect(run.status, run.output).toBe(0);
     const image = JSON.parse(readFileSync(`${root}${at.out}/rootfs.json`, 'utf8')) as { entries: { path: string }[] };
     expect(image.entries.map((entry) => entry.path)).toEqual(['/bin', '/bin/hello', '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
-    expect(names(`${at.out}/bin`)).toEqual(['cat.lrx', 'hello.lrx', 'ls.lrx']);
+    expect(names(`${at.out}/bin`)).toEqual(APPS.map((name) => `${name}.lrx`));
   });
 
   it('rootfs のディレクトリで消したファイルは、時刻によらず、次の make rootfs で消える', () => {

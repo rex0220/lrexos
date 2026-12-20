@@ -18,7 +18,8 @@ static const char help_text[] =
     "  echo [arg...]   print the arguments\n"
     "  reboot          restart the OS\n"
     "External commands (in /bin):\n"
-    "  ls [path]   cat [file...]   hello [arg...]\n"
+    "  ls [-1] [path]   cat [file...]   cp src dst   rm file...\n"
+    "  mkdir dir...   uname   hello [arg...]\n"
     "Redirection and pipes:\n"
     "  command < file   command > file   command >> file\n"
     "  command | command\n";

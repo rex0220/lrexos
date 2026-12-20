@@ -126,27 +126,61 @@ static int16_t check_args(uint8_t kind)
 }
 
 /* 16 バイトの欄に、最大 15 文字を写す（残りは、先に 0 で埋めてある）。 */
-static void put_name(char *field, const char *text)
+static void put_name(uint8_t *field, const char *text)
 {
     uint8_t index;
 
     for (index = 0; index < 15 && text[index] != '\0'; index++) {
-        field[index] = text[index];
+        field[index] = (uint8_t)text[index];
     }
 }
 
-/* uname（3.12、SC-08）: 48 バイトを 0 で埋めてから、3 つの文字列を写す。 */
-static void uname_fill(lrx_utsname_t *name)
+/* uname（3.12、SC-08）: 48 バイトを 0 で埋めてから、3 つの文字列を、16 バイトずつの欄に写す（2.3）。 */
+static void uname_fill(uint8_t *out)
 {
-    uint8_t *bytes = (uint8_t *)name;
     uint8_t index;
 
     for (index = 0; index < LRX_UTSNAME_SIZE; index++) {
-        bytes[index] = 0;
+        out[index] = 0;
     }
-    put_name(name->sysname, "LrexOS");
-    put_name(name->release, LREXOS_VERSION);
-    put_name(name->machine, bios_info()->machine);
+    put_name(out, "LrexOS");
+    put_name(out + 16, LREXOS_VERSION);
+    put_name(out + 32, bios_info()->machine);
+}
+
+/*
+ * stat と readdir の結果は、この作業の場所で受け、成功したときだけ、アプリのメモリの ABI の位置（2.3）へ
+ * 1 バイトずつ書き戻す（AD-27。ホストの構造体は大きさと整列が違うので、アプリのメモリに型を通して書かない）。
+ */
+static union {
+    lrx_stat_t   st;
+    lrx_dirent_t ent;
+} work;
+
+/*
+ * 先頭の 5 バイト（種類と、大きさのリトルエンディアンの 4 バイト）を書き、名前の位置を返す。readdir の結果も、
+ * 共用体の共通の先頭の並び（C99 の 6.5.2.3）として、work.st で読む。
+ */
+static uint8_t *put_stat(uint8_t *out)
+{
+    uint32_t size = work.st.size;
+
+    out[0] = work.st.type;
+    out[1] = (uint8_t)size;
+    out[2] = (uint8_t)(size >> 8);
+    out[3] = (uint8_t)(size >> 16);
+    out[4] = (uint8_t)(size >> 24);
+    return out + 5;
+}
+
+/* readdir の結果: 先頭の 5 バイトと、名前を NUL まで（BIOS と同じく、NUL の後ろは書かない） */
+static void put_dirent(uint8_t *out)
+{
+    const char *name = work.ent.name;
+
+    out = put_stat(out);
+    while ((*out++ = (uint8_t)*name++) != 0) {
+    }
 }
 
 /* ブロックの 2 バイト（リトルエンディアン）を読む */
@@ -204,7 +238,10 @@ int16_t syscall_dispatch(uint16_t block)
         result = k_write(arg0, app_ptr(arg1), arg2);
         break;
     case LRX_SYS_STAT:
-        result = k_stat((const char *)app_ptr(arg0), (lrx_stat_t *)app_ptr(arg1));
+        result = k_stat((const char *)app_ptr(arg0), &work.st);
+        if (result == 0) {
+            put_stat(app_ptr(arg1));
+        }
         break;
     case LRX_SYS_UNLINK:
         result = k_unlink((const char *)app_ptr(arg0));
@@ -216,13 +253,16 @@ int16_t syscall_dispatch(uint16_t block)
         result = k_opendir((const char *)app_ptr(arg0));
         break;
     case LRX_SYS_READDIR:
-        result = k_readdir(arg0, (lrx_dirent_t *)app_ptr(arg1));
+        result = k_readdir(arg0, &work.ent);
+        if (result > 0) {
+            put_dirent(app_ptr(arg1));
+        }
         break;
     case LRX_SYS_CLOSEDIR:
         result = k_closedir(arg0);
         break;
     default: /* LRX_SYS_UNAME */
-        uname_fill((lrx_utsname_t *)app_ptr(arg0));
+        uname_fill(app_ptr(arg0));
         break;
     }
     /* tty の入力待ちの Break。後始末は tty が済ませたので、プログラムを終えるだけ（SC-16） */

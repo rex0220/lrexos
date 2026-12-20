@@ -125,23 +125,34 @@ static int16_t load(void)
     return read_exact(K_APP_PTR(LRX_LOAD), image_size);
 }
 
-/* 引数の配列と文字列が、引数の領域（256 バイト）に収まれば 1（5 章）。run_argc は 1〜16。 */
+/*
+ * 引数の配列と文字列が、引数の領域（256 バイト）に収まれば 1（5 章）。run_argc は 1〜16。
+ * 残りの大きさから 1 バイトずつ引く（長さの和は 16 ビットで一周しうる。Codex のレビュー L2-M02）。
+ * 収まらないと分かったら、文字列の残りを読まない。
+ */
 static uint8_t args_fit(void)
 {
-    uint16_t     need = (uint16_t)(((uint16_t)run_argc + 1u) * 2u); /* 配列（最後の 0 を含む） */
+    uint16_t     room = (uint16_t)(K_APP_ARGS_SIZE - ((uint16_t)run_argc + 1u) * 2u); /* 配列（最後の 0 を含む）の残り */
     char *const *arg = run_argv;
     uint8_t      count = run_argc;
 
     do {
-        need += k_strlen(*arg++) + 1u;
-        if (need > K_APP_ARGS_SIZE) {
-            return 0;
-        }
+        const char *c = *arg++;
+        do {
+            if (room == 0) {
+                return 0;
+            }
+            room--;
+        } while (*c++ != '\0');
     } while (--count != 0);
     return 1;
 }
 
-/* 引数（EF-09）: 0x9F00 から argv の配列（最後は 0）、その直後に文字列を順に置く。収まることは確かめてある。 */
+/*
+ * 引数（EF-09）: 0x9F00 から argv の配列（最後は 0）、その直後に文字列を順に置く。収まることは確かめてある。
+ * 文字列の番地は、引数の領域の先頭からのポインタの差（0〜255）で求める。ptrdiff_t は Z80 で 16 ビットなので、
+ * app_area の先頭からの差（40,000 を超える）は求めない（AD-27、Codex のレビュー L2-M01）。
+ */
 static void place_args(void)
 {
     uint8_t     *slot = K_APP_PTR(K_APP_ARGS);
@@ -151,7 +162,7 @@ static void place_args(void)
 
     do {
         const char *c = *arg++;
-        uint16_t    address = (uint16_t)(text - app_area) + K_APP_START;
+        uint16_t    address = (uint16_t)(K_APP_ARGS + (uint16_t)(text - K_APP_PTR(K_APP_ARGS)));
         *slot++ = (uint8_t)address;
         *slot++ = (uint8_t)(address >> 8);
         while ((*text++ = (uint8_t)*c++) != 0) {

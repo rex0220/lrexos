@@ -89,7 +89,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 
 | コマンド | すること |
 |---|---|
-| `make` | OS とアプリをビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt` と、`build/bin/*.lrx`）。SDCC 4.6.0（`sdar` を含む）と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
+| `make` | OS とアプリと初期 FS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt`、`build/bin/*.lrx`、`build/rootfs.json`）。SDCC 4.6.0（`sdar` を含む）と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
 | `make test-apps` | 確認用のアプリ（`tests/z80/apps/`）を `build/test-apps/*.lrx` に作る。`all` には含めない |
 | `make check` | 大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する |
 | `make test-host` | ホストの C のテスト（共通の部分と libc の C を、テスト用の BIOS と `lrx_syscall` で確かめる。SDCC は要らない） |

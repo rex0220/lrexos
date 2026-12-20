@@ -342,6 +342,21 @@ TEST(strlen_counts_to_the_nul)
     CHECK_INT(libc_strlen("\xFF\x80"), 2);
 }
 
+TEST(strlen_counts_past_32767)
+{
+    /* Z80 の ptrdiff_t（16 ビット）を超える長さも、size_t で数える（7.4。Codex のレビュー L3-m01）。
+       ホストの ptrdiff_t は広いので、ポインタの差でも通る。ここでは数え方の結果だけを確かめる */
+    static char long_text[40001];
+    memset(long_text, 'x', 40000);
+    long_text[40000] = '\0';
+    CHECK_INT((long)libc_strlen(long_text), 40000);
+    long_text[32767] = '\0';
+    CHECK_INT((long)libc_strlen(long_text), 32767);
+    long_text[32767] = 'x';
+    long_text[32768] = '\0';
+    CHECK_INT((long)libc_strlen(long_text), 32768);
+}
+
 TEST(strcmp_compares_bytes_as_unsigned)
 {
     CHECK_INT(libc_strcmp("", ""), 0);
@@ -440,6 +455,7 @@ int main(void)
     RUN(puts_writes_the_text_and_a_newline);
     RUN(puts_fails_on_a_short_write_or_an_error);
     RUN(strlen_counts_to_the_nul);
+    RUN(strlen_counts_past_32767);
     RUN(strcmp_compares_bytes_as_unsigned);
     RUN(strncmp_stops_after_n_bytes);
     RUN(strcpy_copies_the_nul_and_returns_dst);

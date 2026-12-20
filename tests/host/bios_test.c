@@ -59,7 +59,7 @@ static void fail(const char *message)
 
 /* ---- プログラムの実行（kernel/kernel.h の app_area・program_start・program_exit の代わり）---- */
 
-uint8_t app_area[K_APP_END - K_APP_START + BIOS_TEST_APP_SLACK] = {0}; /* 初期値を書き、共通の領域（common）に置かせない（大きな整列の警告を出さない） */
+uint8_t app_area[K_APP_END - K_APP_START] = {0}; /* 初期値を書き、共通の領域（common）に置かせない（大きな整列の警告を出さない） */
 
 static bios_test_app_t     program_app;
 static bios_test_program_t program_record;

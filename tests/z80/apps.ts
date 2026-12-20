@@ -1,6 +1,6 @@
 // make apps・make test-apps が作った C のアプリ（docs/architecture.md の AD-29。Phase 3 Step 3）。
 //
-// LRX は build/<置き場所>/<名前>.lrx、記号の一覧はリンクの出力の obj/<置き場所>/<名前>.noi から読む。
+// LRX は build/<置き場所>/<名前>.lrx、記号の一覧はリンクの出力の build/link/<置き場所>/<名前>.noi から読む。
 // npm test の前の make all test-apps が作る（package.json の pretest）。
 import { readFileSync } from 'node:fs';
 import { readNoi } from './machine';
@@ -20,7 +20,7 @@ export interface CApp {
 /** 置き場所（bin は外部コマンド、test-apps は確認用のアプリ）と名前から、アプリを読む。 */
 export function cApp(place: 'bin' | 'test-apps', name: string): CApp {
   const lrx = new Uint8Array(readFileSync(new URL(`build/${place}/${name}.lrx`, ROOT)));
-  const symbols = readNoi(new URL(`obj/${place}/${name}.noi`, ROOT));
+  const symbols = readNoi(new URL(`build/link/${place}/${name}.noi`, ROOT));
   return {
     name,
     lrx,

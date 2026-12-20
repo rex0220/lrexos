@@ -15,6 +15,8 @@ const HELP = [
   '  pwd             print the current directory',
   '  echo [arg...]   print the arguments',
   '  reboot          restart the OS',
+  'External commands (in /bin):',
+  '  ls [path]   cat [file...]   hello [arg...]',
   '',
 ].join('\n');
 

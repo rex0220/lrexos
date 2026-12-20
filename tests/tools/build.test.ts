@@ -32,6 +32,29 @@ function place(name: string) {
   return { obj, out, dirs: [`OBJ=${obj}`, `BUILD=${out}`] as const };
 }
 
+/** 置き場所の成果物の時刻を、すべて time にする。返す値は、その時刻（ミリ秒）。 */
+function stampAll(at: { obj: string; out: string }, time: Date): number {
+  for (const directory of [`${root}${at.obj}`, `${root}${at.out}`]) {
+    for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) utimesSync(`${entry.parentPath}/${entry.name}`, time, time);
+    }
+  }
+  return time.getTime();
+}
+
+/** 置き場所の成果物を、前の秒に作ったことにする（make の時刻は 1 秒の単位なので、同じ秒の中では、新しさが見えない）。 */
+function age(at: { obj: string; out: string }): number {
+  return stampAll(at, new Date(Math.floor(Date.now() / 1000) * 1000 - 2000));
+}
+
+/**
+ * 置き場所の成果物を、先の時刻（60 秒後）に作ったことにする。時刻の上では、どの成果物も、ソースと一覧より新しい
+ * （同じ秒の中で変えたときと同じに、時刻では変化が見えない）。make は時刻の警告を出すが、動きは変わらない。
+ */
+function ahead(at: { obj: string; out: string }): number {
+  return stampAll(at, new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000));
+}
+
 /** 置き場所の中の、OS の成果物（lrexos.* と size.txt）。 */
 function products(directory: string): string[] {
   const path = `${root}${directory}`;
@@ -66,11 +89,14 @@ function sources(name: string, files: Readonly<Record<string, string>>): string 
 }
 
 describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
-  it('成功したビルドは、イメージ・記号の一覧・マップ・大きさの報告を作る。もう一度動かしても、何もしない', () => {
+  it('成功したビルドは、イメージ・記号の一覧・マップ・大きさの報告を作る。もう一度動かしても、初期 FS のほかは作らない', () => {
     const at = built('success', 'all');
+    expect(existsSync(`${root}${at.out}/rootfs.json`)).toBe(true);
     const again = make([...at.dirs, 'all']);
     expect(again.status, again.output).toBe(0);
-    expect(again.output).toContain('Nothing to be done');
+    // 初期 FS だけは、時刻に頼らず毎回作り直す（AD-30）。コンパイル・リンク・LRX の生成は動かない
+    expect(again.output).toContain('tools/fs-image.ts');
+    expect(again.output).not.toMatch(/sdcc|sdas|sdar|lrx-builder/);
   });
 
   it('リンクが未定義の記号で失敗したら、途中の成果物も、前のビルドの成果物も残さない。直せば、成果物がそろう', () => {
@@ -250,6 +276,7 @@ describe('警告の設定の検査（docs/abi-z80.md の 8.2。要件 BLD-04）'
     ['アプリのリンクに警告を消す指定がある', 'APP_LDFLAGS=-mz80 --disable-warning 126', '323 の 1 つだけではありません'],
     ['例のファイルで消す警告が 85 でない', 'EXAMPLE_WARNINGS=--disable-warning 84', '計画 16.3 の例のファイル 1 つだけのものではありません'],
     ['85 を消すファイルが 2 つある', 'EXAMPLE_C=tests/z80/apps/example.c tests/z80/apps/abi.c', '計画 16.3 の例のファイル 1 つだけのものではありません'],
+    ['85 を消すファイルが例のファイルでない', 'EXAMPLE_C=tests/z80/apps/abi.c', '計画 16.3 の例（tests/z80/apps/example.c）ではありません'],
   ])('%s と失敗する', (_name, setting, message) => {
     const run = make(['check-warnings', setting]);
     expect(run.status).not.toBe(0);
@@ -286,18 +313,31 @@ function names(directory: string): string[] {
 const PLAN_EXAMPLE = '#include <stdio.h>\nint main(int argc, char **argv)\n{\n    puts("Hello, LrexOS!");\n    return 0;\n}\n';
 
 describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/abi-z80.md の 8.2・8.3。要件 BLD-02〜BLD-04）', () => {
-  it('make apps は、build/bin に .lrx だけを置き、リンクの出力は obj/bin に置く。もう一度動かしても、何もしない', () => {
+  it('make apps は、build/bin に .lrx だけを置き、リンクの出力は build/link/bin に置く。もう一度動かしても、何もしない', () => {
     const at = place('apps');
     const run = make([...at.dirs, 'apps']);
     expect(run.status, run.output).toBe(0);
-    expect(names(`${at.out}/bin`)).toEqual(['hello.lrx']);
-    expect(names(`${at.obj}/bin`)).toEqual(['hello.ihx', 'hello.lk', 'hello.map', 'hello.noi']);
+    expect(names(`${at.out}/bin`)).toEqual(['cat.lrx', 'hello.lrx', 'ls.lrx']);
+    expect(names(`${at.out}/link/bin`)).toEqual(
+      ['cat', 'hello', 'ls'].flatMap((name) => ['ihx', 'lk', 'map', 'noi'].map((kind) => `${name}.${kind}`)),
+    );
+    expect(names(`${at.obj}/bin`)).toEqual([]);
+    // C のオブジェクトは、用途ごとの場所に置く（libc/ はアセンブラのオブジェクト。5 回目の再レビュー Q1-M02）
+    expect(names(at.obj)).toEqual(['app', 'lib', 'libc']);
     expect(names(`${at.out}/libc`)).toEqual(['lrexos.lib']);
+    // 作ったときの入力の一覧は、成果物と同じ置き場所の inputs/ に置く（AD-29）
+    expect(names(`${at.out}/inputs/libc`)).toEqual(['lrexos.lib.list']);
+    expect(names(`${at.out}/inputs/bin`)).toEqual(['cat.lrx.list', 'hello.lrx.list', 'ls.lrx.list']);
+    // もう一度動かしても、何も作らない（AD-29）
+    const stamp = age(at);
     const again = make([...at.dirs, 'apps']);
     expect(again.status, again.output).toBe(0);
     expect(again.output).toContain('Nothing to be done');
+    for (const name of ['libc/lrexos.lib', 'bin/cat.lrx', 'bin/hello.lrx', 'bin/ls.lrx']) {
+      expect(statSync(`${root}${at.out}/${name}`).mtimeMs, name).toBe(stamp);
+    }
     // ライブラリからは、使った関数のオブジェクトだけが入る（AB-08）
-    const map = readFileSync(`${root}${at.obj}/bin/hello.map`, 'utf8');
+    const map = readFileSync(`${root}${at.out}/link/bin/hello.map`, 'utf8');
     expect(map).toContain('[ lrx_write_all.rel ]');
     expect(map).toContain('[ lrx_perror.rel ]');
     expect(map).not.toContain('[ divsint.rel ]');
@@ -305,21 +345,159 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     expect(map).not.toContain('[ puts.rel ]');
   });
 
-  it('ライブラリは、前のものを消してから作り直す（libc のソースから消した関数が、残らない）', () => {
+  it('ライブラリと LRX は、libc の一覧が変わったら作り直す（消した関数が残らない。時刻では比べない。AD-29）', () => {
     const at = place('libc-rebuild');
-    const full = make([...at.dirs, 'libc']);
+    const full = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
     expect(full.status, full.output).toBe(0);
     const members = (): string[] => {
       const list = spawnSync('sdar', ['-t', `${root}${at.out}/libc/lrexos.lib`], { encoding: 'utf8' });
       return list.stdout.split('\n').filter((line) => line !== '');
     };
     expect(members()).toContain('puts.rel');
-    // puts.c を除いた一覧で作り直させる（-W で、残すオブジェクトを「新しい」と見なさせる）
+    expect(members()).toContain('lrx_perror.rel');
+    // 時刻の上では、ライブラリもアプリも新しいままにする（一覧を変えたのが、ライブラリと同じ秒だった場合と同じ。
+    // Codex のレビュー L3-M01、再レビュー M2-M01）。-W も使わない
+    ahead(at);
     const subset = 'LIBC_C=libc/src/strlen.c libc/src/write.c';
-    const run = make([...at.dirs, subset, '-W', `${at.obj}/libc/src/strlen.rel`, 'libc']);
+    const run = make([...at.dirs, subset, 'libc']);
     expect(run.status, run.output).toBe(0);
+    expect(run.output).toContain('sdar');
     expect(members()).not.toContain('puts.rel');
+    expect(members()).not.toContain('lrx_perror.rel');
     expect(members()).toContain('strlen.rel');
+    // 消した関数（lrx_perror）を使うアプリは、リンクし直して、失敗する（古いライブラリでの LRX が残らない）
+    const app = make([...at.dirs, subset, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(app.status).not.toBe(0);
+    expect(app.output).toContain('Undefined Global');
+    expect(names(`${at.out}/bin`)).toEqual([]);
+    // 一覧を戻せば、また作り直す
+    ahead(at);
+    const back = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(back.status, back.output).toBe(0);
+    expect(members()).toContain('lrx_perror.rel');
+    expect(names(`${at.out}/bin`)).toEqual(['hello.lrx']);
+    // 一覧が同じなら、作り直さない
+    age(at);
+    const same = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(same.output).not.toMatch(/sdar|sdcc|lrx-builder/);
+  });
+
+  it('make apps と make test-apps を別に動かしても、古いライブラリでリンクした LRX を残さない（LRX ごとの一覧。再レビュー M2-M01）', () => {
+    const at = place('libc-per-lrx');
+    const full = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps', 'test-apps']);
+    expect(full.status, full.output).toBe(0);
+    expect(readFileSync(`${root}${at.out}/inputs/test-apps/example.lrx.list`, 'utf8')).toContain('/libc/src/puts.rel');
+    // puts を除いた一覧。hello は puts を使わないが、確認用の example は使う
+    const sources = readdirSync(`${root}libc/src`).filter((name) => name.endsWith('.c') && name !== 'puts.c');
+    const noPuts = `LIBC_C=${sources.sort().map((name) => `libc/src/${name}`).join(' ')}`;
+    ahead(at);
+    const apps = make([...at.dirs, noPuts, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(apps.status, apps.output).toBe(0);
+    expect(apps.output).toContain('sdar');
+    // ライブラリは、もう今の一覧で作ってある。時刻をそろえて、時刻の上では何も古くない形にする。example.lrx は、
+    // リンクしたときの一覧と比べて、リンクし直し、失敗する
+    ahead(at);
+    const tests = make([...at.dirs, noPuts, 'APP_C=apps/hello/hello.c', 'test-apps']);
+    expect(tests.status).not.toBe(0);
+    expect(tests.output).not.toContain('sdar');
+    expect(tests.output).toContain('_puts');
+    expect(names(`${at.out}/test-apps`)).not.toContain('example.lrx');
+  });
+
+  describe('OBJ と BUILD を片方ずつ変えても、ほかの成果物の一覧を信用しない（2 回目の再レビュー N1-M01）', () => {
+    /** 確認用のアプリ（example は puts を使う）を、OBJ・BUILD・libc の一覧を決めて作る。 */
+    function testApps(obj: string, out: string, libc: string) {
+      return make([`OBJ=${work}/${obj}`, `BUILD=${work}/${out}`, libc, 'APP_C=', 'test-apps']);
+    }
+    function membersOf(out: string): string[] {
+      const list = spawnSync('sdar', ['-t', `${workPath}${out}/libc/lrexos.lib`], { encoding: 'utf8' });
+      return list.stdout.split('\n').filter((line) => line !== '');
+    }
+    const sources = readdirSync(`${root}libc/src`).filter((name) => name.endsWith('.c'));
+    const all = `LIBC_C=${sources.sort().map((name) => `libc/src/${name}`).join(' ')}`;
+    const noPuts = `LIBC_C=${sources.filter((name) => name !== 'puts.c').sort().map((name) => `libc/src/${name}`).join(' ')}`;
+
+    it('OBJ を同じにして、BUILD を A → B → A と変える', () => {
+      // A は全部。B は puts を除く（example のリンクは失敗する）
+      expect(testApps('sw-build/obj', 'sw-build/a', all).status).toBe(0);
+      expect(testApps('sw-build/obj', 'sw-build/b', noPuts).status).not.toBe(0);
+      expect(membersOf('sw-build/b')).not.toContain('puts.rel');
+      // A に戻って puts を除く: A のライブラリを作り直し、example はリンクし直して失敗する
+      const back = testApps('sw-build/obj', 'sw-build/a', noPuts);
+      expect(back.status).not.toBe(0);
+      expect(back.output).toContain('sdar');
+      expect(back.output).toContain('_puts');
+      expect(membersOf('sw-build/a')).not.toContain('puts.rel');
+      expect(names(`${work}/sw-build/a/test-apps`)).not.toContain('example.lrx');
+    });
+
+    it('OBJ を同じにして、BUILD を A（全部）→ B（失敗）→ A（全部）と変えても、A の .lrx と記号の一覧がそろう（3 回目の再レビュー O1-M01）', () => {
+      expect(testApps('sw-link/obj', 'sw-link/a', all).status).toBe(0);
+      expect(testApps('sw-link/obj', 'sw-link/b', noPuts).status).not.toBe(0);
+      const back = testApps('sw-link/obj', 'sw-link/a', all);
+      expect(back.status, back.output).toBe(0);
+      expect(names(`${work}/sw-link/a/test-apps`)).toEqual(['abi.lrx', 'arith.lrx', 'example.lrx']);
+      expect(names(`${work}/sw-link/a/link/test-apps`).filter((name) => name.endsWith('.noi'))).toEqual(
+        ['abi.noi', 'arith.noi', 'example.noi'],
+      );
+      // 記号の一覧が無ければ、リンクし直す
+      rmSync(`${workPath}sw-link/a/link/test-apps/example.noi`);
+      const relink = testApps('sw-link/obj', 'sw-link/a', all);
+      expect(relink.status, relink.output).toBe(0);
+      expect(relink.output).toContain('example.ihx');
+      expect(existsSync(`${workPath}sw-link/a/link/test-apps/example.noi`)).toBe(true);
+    });
+
+    it('BUILD を同じにして、OBJ を X → Y → X と変える', () => {
+      // X で puts を除く（example は失敗）。Y で全部（ライブラリは Y のオブジェクトで、puts を含む）
+      expect(testApps('sw-obj/x', 'sw-obj/out', noPuts).status).not.toBe(0);
+      expect(testApps('sw-obj/y', 'sw-obj/out', all).status).toBe(0);
+      expect(membersOf('sw-obj/out')).toContain('puts.rel');
+      expect(names(`${work}/sw-obj/out/test-apps`)).toContain('example.lrx');
+      // X に戻って puts を除く: ライブラリを X のオブジェクトで作り直し、example はリンクし直して失敗する
+      const back = testApps('sw-obj/x', 'sw-obj/out', noPuts);
+      expect(back.status).not.toBe(0);
+      expect(back.output).toContain('sdar');
+      expect(back.output).toContain('_puts');
+      expect(membersOf('sw-obj/out')).not.toContain('puts.rel');
+      expect(names(`${work}/sw-obj/out/test-apps`)).not.toContain('example.lrx');
+    });
+  });
+
+  it('make -n・make -q は、一覧を書き換えず、作り直すかどうかを正しく答える（再レビュー M2-m01）', () => {
+    const at = place('libc-dry');
+    const first = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(first.status, first.output).toBe(0);
+    const lists = [`${root}${at.out}/inputs/libc/lrexos.lib.list`, `${root}${at.out}/inputs/bin/hello.lrx.list`];
+    const before = lists.map((path) => readFileSync(path, 'utf8'));
+    const stamp = ahead(at);
+    const subset = 'LIBC_C=libc/src/strlen.c libc/src/write.c';
+    // 一覧が同じ: 作るものが無い
+    expect(make([...at.dirs, 'APP_C=apps/hello/hello.c', '-q', 'apps']).status).toBe(0);
+    expect(make([...at.dirs, 'APP_C=apps/hello/hello.c', '-n', 'apps']).output).toContain('Nothing to be done');
+    // 一覧が違う: ライブラリとアプリを作り直す、と答える
+    expect(make([...at.dirs, subset, 'APP_C=apps/hello/hello.c', '-q', 'apps']).status).toBe(1);
+    const plan = make([...at.dirs, subset, 'APP_C=apps/hello/hello.c', '-n', 'apps']);
+    expect(plan.output).toContain('sdar');
+    expect(plan.output).toContain('tools/lrx-builder.ts');
+    // どの場合も、一覧のファイルの中身と時刻は変わらない
+    lists.forEach((path, index) => {
+      expect(readFileSync(path, 'utf8'), path).toBe(before[index]);
+      expect(statSync(path).mtimeMs, path).toBe(stamp);
+    });
+  });
+
+  it('LRX は、lrx-builder と、それが使う check-size.ts（Intel HEX の読み方）の両方に依存する（Codex のレビュー L3-M02）', () => {
+    const at = place('tool-deps');
+    const first = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(first.status, first.output).toBe(0);
+    const none = make([...at.dirs, 'APP_C=apps/hello/hello.c', '-n', 'apps']);
+    expect(none.output).not.toContain('tools/lrx-builder.ts');
+    for (const tool of ['tools/lrx-builder.ts', 'tools/check-size.ts']) {
+      const run = make([...at.dirs, 'APP_C=apps/hello/hello.c', '-n', '-W', tool, 'apps']);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output, tool).toContain('tools/lrx-builder.ts');
+    }
   });
 
   it('アプリのリンクが未定義の記号（32 ビットの割り算）で失敗したら、.ihx・.noi・.map・.lk と、前のビルドの .lrx を残さない', () => {
@@ -332,21 +510,99 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     const ok = make([...at.dirs, `APP_C=${directory}/ok/div.c`, 'apps']);
     expect(ok.status, ok.output).toBe(0);
     expect(names(`${at.out}/bin`)).toEqual(['div.lrx']);
-    // make 3.81 の時刻の分解能は 1 秒で、同じ秒にできた .rel では、リンクし直さない（実測）。
-    // .rel を先に作り、-W で新しいとみなさせる（無い .rel に -W を付けると、コンパイルを飛ばす）
-    const badRel = `${at.obj}/${directory}/bad/div.rel`;
+    // 同じ名前の別のソースに変える。.rel を先に作り、時刻をそろえて、時刻の上では div.lrx が古くない形にする。
+    // -W を使わずに、入力の一覧（オブジェクトのパス）が変わったことで、リンクし直す（4 回目の再レビュー P1-M01）
+    const badRel = `${at.obj}/app/${directory}/bad/div.rel`;
     const compiled = make([...at.dirs, `APP_C=${directory}/bad/div.c`, badRel]);
     expect(compiled.status, compiled.output).toBe(0);
-    const bad = make([...at.dirs, `APP_C=${directory}/bad/div.c`, '-W', badRel, 'apps']);
+    ahead(at);
+    const bad = make([...at.dirs, `APP_C=${directory}/bad/div.c`, 'apps']);
     expect(bad.status, bad.output).not.toBe(0);
     expect(bad.output).toContain('Undefined Global');
     expect(bad.output).toContain('__divslong');
-    expect(names(`${at.obj}/bin`)).toEqual([]);
+    expect(names(`${at.out}/link/bin`)).toEqual([]); // リンクの出力も残さない（BLD-03）
     expect(names(`${at.out}/bin`)).toEqual([]); // 前に成功したビルドの div.lrx も消えた
-    // 直せば、作り直す
-    const again = make([...at.dirs, `APP_C=${directory}/ok/div.c`, '-W', `${at.obj}/${directory}/ok/div.rel`, 'apps']);
+    // 直せば、作り直す（ok/div.rel は、時刻の上では新しくないが、入力の一覧が変わる）
+    ahead(at);
+    const again = make([...at.dirs, `APP_C=${directory}/ok/div.c`, 'apps']);
     expect(again.status, again.output).toBe(0);
     expect(names(`${at.out}/bin`)).toEqual(['div.lrx']);
+  });
+
+  it('TEST_APP_DIR を、同じ名前のアプリのある別の場所に変えても、時刻によらずリンクし直す（4 回目の再レビュー P1-M01）', () => {
+    const directory = sources('test-app-dir-switch', {
+      'ok/x.c': 'int main(void)\n{\n    return 0;\n}\n',
+      'bad/x.c': 'volatile long a = 300000;\nvolatile long b = 4;\nint main(void)\n{\n    return (int)(a / b);\n}\n',
+    });
+    const at = place('test-app-dir-switch');
+    const ok = make([...at.dirs, 'APP_C=', `TEST_APP_DIR=${directory}/ok`, 'test-apps']);
+    expect(ok.status, ok.output).toBe(0);
+    expect(names(`${at.out}/test-apps`)).toEqual(['x.lrx']);
+    const badRel = `${at.obj}/test-app/${directory}/bad/x.rel`;
+    expect(make([...at.dirs, 'APP_C=', `TEST_APP_DIR=${directory}/bad`, badRel]).status).toBe(0);
+    ahead(at);
+    const bad = make([...at.dirs, 'APP_C=', `TEST_APP_DIR=${directory}/bad`, 'test-apps']);
+    expect(bad.status).not.toBe(0);
+    expect(bad.output).toContain('__divslong');
+    expect(names(`${at.out}/test-apps`)).toEqual([]);
+  });
+
+  it('同じソースを別の用途に使っても、ほかの用途の設定で作ったオブジェクトを使わない（5 回目の再レビュー Q1-M02）', () => {
+    const directory = sources('purpose-switch', { 'example.c': PLAN_EXAMPLE });
+    const at = place('purpose-switch');
+    // 確認用のアプリ（例のファイル）としては、warning 85 を消して作れる
+    const tests = make([...at.dirs, 'APP_C=', `TEST_APP_DIR=${directory}`, 'test-apps']);
+    expect(tests.status, tests.output).toBe(0);
+    expect(names(`${at.out}/test-apps`)).toEqual(['example.lrx']);
+    // 同じソースを、ふつうのアプリにする。時刻の上では、確認用のオブジェクトが新しい。ふつうのアプリの設定で
+    // コンパイルし直し、warning 85 で失敗する
+    ahead(at);
+    const apps = make([...at.dirs, `APP_C=${directory}/example.c`, `TEST_APP_DIR=${directory}`, 'apps']);
+    expect(apps.status).not.toBe(0);
+    expect(apps.output).toMatch(/example\.c:\d+: (warning|error) 85/);
+    expect(names(`${at.out}/bin`)).toEqual([]);
+    // 1 回の make で両方の用途に使っても、規則がぶつからない
+    const both = make([...at.dirs, `APP_C=${directory}/example.c`, `TEST_APP_DIR=${directory}`, '-k', 'apps', 'test-apps']);
+    expect(both.status).not.toBe(0);
+    expect(both.output).not.toMatch(/overriding|ignoring old/);
+    expect(names(`${at.out}/bin`)).toEqual([]);
+    expect(names(`${at.out}/test-apps`)).toEqual(['example.lrx']);
+  });
+
+  it('ライブラリに入れる順は、LIBC_C の書き順によらない。重なりは 1 つにする（5 回目の再レビュー Q1-M04）', () => {
+    const all = readdirSync(`${root}libc/src`).filter((name) => name.endsWith('.c')).sort().map((name) => `libc/src/${name}`);
+    const reversed = `LIBC_C=${[...all].reverse().join(' ')} ${all[0]}`;
+    const members = (at: { out: string }): string[] => {
+      const list = spawnSync('sdar', ['-t', `${root}${at.out}/libc/lrexos.lib`], { encoding: 'utf8' });
+      return list.stdout.split('\n').filter((line) => line !== '');
+    };
+    const a = place('libc-order-a');
+    const b = place('libc-order-b');
+    const first = make([...a.dirs, 'libc']);
+    expect(first.status, first.output).toBe(0);
+    const other = make([...b.dirs, reversed, 'libc']);
+    expect(other.status, other.output).toBe(0);
+    // 新しく作ったライブラリは、書き順を変えても、同じ順（作り直したものと、そのまま使うものが同じ）
+    expect(members(b)).toEqual(members(a));
+    expect(members(a).filter((name) => name === 'strlen.rel')).toHaveLength(1);
+    // 書き順だけを変えても、作り直さない
+    ahead(a);
+    expect(make([...a.dirs, reversed, '-q', 'libc']).status).toBe(0);
+  });
+
+  it('リンクの出力（.ihx・.noi・.map・.lk）のどれかが無ければ、リンクし直す（5 回目の再レビュー Q1-m01）', () => {
+    const at = place('link-outputs');
+    const first = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+    expect(first.status, first.output).toBe(0);
+    for (const kind of ['ihx', 'noi', 'map', 'lk']) {
+      ahead(at);
+      rmSync(`${root}${at.out}/link/bin/hello.${kind}`);
+      expect(make([...at.dirs, 'APP_C=apps/hello/hello.c', '-q', 'apps']).status, kind).toBe(1);
+      const run = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'apps']);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output, kind).toContain('tools/lrx-builder.ts');
+      expect(names(`${at.out}/link/bin`), kind).toEqual(['hello.ihx', 'hello.lk', 'hello.map', 'hello.noi']);
+    }
   });
 
   it('アプリは warning 323（main の引数）を消してコンパイルし、ほかの警告では失敗する。warning 85 を消すのは、例のファイルだけ', () => {
@@ -358,7 +614,7 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     expect(run.output).not.toMatch(/example\.c:\d+: (warning|error) 85/);
     expect(run.output).not.toMatch(/: (warning|error) 323/);
     expect(names(`${at.out}/test-apps`)).toEqual(['example.lrx']);
-    expect(existsSync(`${root}${at.obj}/${directory}/other.rel`)).toBe(false);
+    expect(existsSync(`${root}${at.obj}/test-app/${directory}/other.rel`)).toBe(false);
   });
 
   it('libc のソースは、警告を消さずにコンパイルする（警告で失敗する）', () => {
@@ -368,6 +624,55 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     expect(run.status).not.toBe(0);
     expect(run.output).toMatch(/warning 85|error 85/);
     expect(names(`${at.out}/libc`)).toEqual([]);
+  });
+});
+
+describe('初期 FS（docs/architecture.md の AD-30。要件 FS-08、CMD-04）', () => {
+  it('アプリが 1 つも無くても、まだ無い置き場所に、骨組みだけの初期 FS を作る（Codex のレビュー L4-m02）', () => {
+    const at = place('rootfs-empty');
+    const run = make([...at.dirs, 'APP_C=', 'rootfs']);
+    expect(run.status, run.output).toBe(0);
+    const image = JSON.parse(readFileSync(`${root}${at.out}/rootfs.json`, 'utf8')) as { entries: { path: string }[] };
+    expect(image.entries.map((entry) => entry.path)).toEqual(['/bin', '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
+  });
+
+  it('make rootfs は、rootfs/ と APP_C のアプリから作る。build/bin の古い .lrx は入れない', () => {
+    const at = place('rootfs');
+    const all = make([...at.dirs, 'apps']);
+    expect(all.status, all.output).toBe(0);
+    // hello だけにして作り直す（cat.lrx・ls.lrx は build/bin に残っている）
+    const run = make([...at.dirs, 'APP_C=apps/hello/hello.c', 'rootfs']);
+    expect(run.status, run.output).toBe(0);
+    const image = JSON.parse(readFileSync(`${root}${at.out}/rootfs.json`, 'utf8')) as { entries: { path: string }[] };
+    expect(image.entries.map((entry) => entry.path)).toEqual(['/bin', '/bin/hello', '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
+    expect(names(`${at.out}/bin`)).toEqual(['cat.lrx', 'hello.lrx', 'ls.lrx']);
+  });
+
+  it('rootfs のディレクトリで消したファイルは、時刻によらず、次の make rootfs で消える', () => {
+    const directory = sources('rootfs-delete', { 'home/a.txt': 'a\n', 'home/b.txt': 'b\n' });
+    const at = place('rootfs-delete');
+    const paths = (): string[] =>
+      (JSON.parse(readFileSync(`${root}${at.out}/rootfs.json`, 'utf8')) as { entries: { path: string }[] }).entries.map((entry) => entry.path);
+    const first = make([...at.dirs, `ROOTFS_DIR=${directory}`, 'rootfs']);
+    expect(first.status, first.output).toBe(0);
+    expect(paths()).toContain('/home/b.txt');
+    rmSync(`${root}${directory}/home/b.txt`);
+    const again = make([...at.dirs, `ROOTFS_DIR=${directory}`, 'rootfs']);
+    expect(again.status, again.output).toBe(0);
+    expect(paths()).toContain('/home/a.txt');
+    expect(paths()).not.toContain('/home/b.txt');
+  });
+
+  it('検査に失敗したら、make は失敗し、前の rootfs.json を残さない', () => {
+    const good = sources('rootfs-good', { 'home/a.txt': 'a\n' });
+    const bad = sources('rootfs-bad', { 'dev/x': 'x' });
+    const at = place('rootfs-failure');
+    const first = make([...at.dirs, `ROOTFS_DIR=${good}`, 'rootfs']);
+    expect(first.status, first.output).toBe(0);
+    const run = make([...at.dirs, `ROOTFS_DIR=${bad}`, 'rootfs']);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain('/dev must not come from the rootfs directory');
+    expect(existsSync(`${root}${at.out}/rootfs.json`)).toBe(false);
   });
 });
 

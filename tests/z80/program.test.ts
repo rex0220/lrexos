@@ -340,7 +340,7 @@ describe('ファイルの差し替え（EF-11。順 1 と順 4 の間に、ホ�
       expect(machine.fs?.writeFile('/bin/hello', lrx(hello()).subarray(0, 32 + 42)).ok).toBe(true);
     });
     expect(shorter).toBe(`hello\nhello: Exec format error\n${PROMPT}`);
-    // 31 バイト短かった（74 バイト）ファイルを、100 バイト長いイメージの正しい LRX に置き換える
+    // 1 バイト短かった（74 バイト）ファイルを、100 バイト長いイメージの正しい LRX に置き換える
     const bigger = replaceBeforeOpen(machine, 'hello', () => {
       expect(machine.fs?.writeFile('/bin/hello', lrx([...hello(), ...new Array<number>(100).fill(0)])).ok).toBe(true);
     });

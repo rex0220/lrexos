@@ -3,12 +3,14 @@
 # LrexOS のビルド（SDCC 4.6.0 と sdasz80。docs/architecture.md の 5 章）。
 #
 #   make            OS のイメージ（build/lrexos.ihx）、記号の一覧（.noi）、リンカーのマップ（.map）、
-#                   大きさの報告（build/size.txt）と、アプリ（build/bin/*.lrx）。大きさと配置が決まりに外れると、失敗する
+#                   大きさの報告（build/size.txt）と、アプリ（build/bin/*.lrx）と、初期 FS（build/rootfs.json）。
+#                   大きさと配置が決まりに外れると、失敗する
 #   make libc       libc のライブラリ（build/libc/lrexos.lib）
-#   make apps       アプリ（build/bin/*.lrx。Phase 3 は hello）
+#   make apps       アプリ（build/bin/*.lrx。Phase 3 は hello・ls・cat）
+#   make rootfs     初期 FS のイメージ（build/rootfs.json。rootfs/ と、make apps のアプリから。毎回作り直す）
 #   make test-apps  確認用のアプリ（build/test-apps/*.lrx。tests/z80/apps/ から。npm test の前に作る）
-#   make check      大きさと配置、共通の部分（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
-#   make test-host  共通の部分を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
+#   make check      大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
+#   make test-host  共通の部分と libc の C を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
 #   make link       Z80-Lens の作業コピーへのリンク（external/z80-lens）を作る。npm test の前に要る
 #   make clean      obj/ と build/ と、作ったヘッダを消す
 #
@@ -66,9 +68,9 @@ KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOAR
                $(COMMON_C:%.c=$(OBJ)/%.rel)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel libc apps test-apps check check-size check-common check-warnings test-host link clean FORCE
+.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings test-host link clean FORCE
 
-all: kernel apps
+all: kernel apps rootfs
 
 FORCE:
 
@@ -142,62 +144,100 @@ LIBC_CRT0   := libc/arch/z80/crt0.s
 LIBC_ASM    := $(sort $(filter-out $(LIBC_CRT0),$(wildcard libc/arch/z80/*.s)))
 LIBC_C      := $(sort $(wildcard libc/src/*.c))
 LIBC_HDRS   := $(wildcard libc/include/*.h) $(HEADERS)
-LIBC_C_OBJS := $(LIBC_C:%.c=$(OBJ)/%.rel)
-LIBC_OBJS   := $(LIBC_ASM:%.s=$(OBJ)/%.rel) $(LIBC_C_OBJS)
+# C のオブジェクトは、コンパイルの設定が用途で違うので、用途ごとの場所（lib・app・test-app）に、ソースのパスのまま
+# 置く（同じソースを別の用途に使っても、ほかの設定のオブジェクトを使わない。AD-29）。アセンブラは OS と同じ設定。
+# ライブラリに入れる順は、アセンブラ、C の順に、それぞれ名前の順（LIBC_C の書き順によらない。重なりは 1 つ）。
+LIBC_C_OBJS := $(sort $(LIBC_C:%.c=$(OBJ)/lib/%.rel))
+LIBC_OBJS   := $(sort $(LIBC_ASM:%.s=$(OBJ)/%.rel)) $(LIBC_C_OBJS)
 CRT0        := $(OBJ)/libc/arch/z80/crt0.rel
 LIBC        := $(BUILD)/libc/lrexos.lib
 
-# アプリ（Phase 4 で commands/*.c を足す）と、確認用のアプリ。ビルドのテストが、ほかのソースに変える
-APP_C        ?= apps/hello/hello.c
+# アプリ（hello と、commands/ の外部コマンド）と、確認用のアプリ。ビルドのテストが、ほかのソースに変える
+APP_C        ?= apps/hello/hello.c $(sort $(wildcard commands/*.c))
 TEST_APP_DIR ?= tests/z80/apps
 TEST_APP_C   := $(sort $(wildcard $(TEST_APP_DIR)/*.c))
 # 計画 16.3 の例を、書き換えずにコンパイルするファイル。このファイルだけに warning 85 を消す指定を足す
 EXAMPLE_C        := $(TEST_APP_DIR)/example.c
 EXAMPLE_WARNINGS := --disable-warning 85
 
-APP_OBJS      := $(APP_C:%.c=$(OBJ)/%.rel)
-TEST_APP_OBJS := $(TEST_APP_C:%.c=$(OBJ)/%.rel)
+APP_OBJS      := $(APP_C:%.c=$(OBJ)/app/%.rel)
+TEST_APP_OBJS := $(TEST_APP_C:%.c=$(OBJ)/test-app/%.rel)
 APP_LRX       := $(foreach src,$(APP_C),$(BUILD)/bin/$(basename $(notdir $(src))).lrx)
 TEST_APP_LRX  := $(foreach src,$(TEST_APP_C),$(BUILD)/test-apps/$(basename $(notdir $(src))).lrx)
 
-$(LIBC_C_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+$(LIBC_C_OBJS): $(OBJ)/lib/%.rel: %.c $(LIBC_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(LIBC_CFLAGS) -c $< -o $@
 
-$(APP_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+$(APP_OBJS): $(OBJ)/app/%.rel: %.c $(LIBC_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(APP_CFLAGS) -c $< -o $@
 
-$(TEST_APP_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+$(TEST_APP_OBJS): $(OBJ)/test-app/%.rel: %.c $(LIBC_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(APP_CFLAGS) $(if $(filter $(EXAMPLE_C),$<),$(EXAMPLE_WARNINGS)) -c $< -o $@
 
-# ライブラリは、前のものを消してから、すべてのオブジェクトで作り直す（消した関数が残らない。AD-29）
+# ライブラリは、前のものを消してから、すべてのオブジェクトで作り直す（消した関数が残らない。AD-29）。
+# オブジェクトが新しくなったときのほかに、入力の一覧が変わったとき（ソースを消した・足した・別のファイルに変えた）
+# も、作り直す。入力の一覧の変化は、時刻では比べない（GNU Make 3.81 の時刻は 1 秒の単位）:
+# - ライブラリは作り終えたときに、各 .lrx はリンクし終えたときに、作ったときの入力の一覧をファイルに書く（作る前に
+#   消す）。ライブラリは入れたオブジェクト、.lrx はリンクの入力のすべて（アプリのオブジェクト・crt0・libc）。
+# - 一覧は、成果物と同じ BUILD の下の inputs/ に、成果物の BUILD からのパスに .list を付けて置く。成果物と一覧が
+#   組になるので、OBJ と BUILD を別々に変えても、ほかの成果物の一覧を信用しない。
+# - Makefile を読むときに、書いた一覧と今の入力の中身を比べ、違えば（無ければ）FORCE で必ず作り直す。
+# - 比べるだけで書かないので、make -n・make -q は一覧を変えない。
+# $(call STALE,<一覧のファイル>,<今の入力>) は、ファイルの一覧が今の入力と違うか、ファイルが無ければ FORCE になる。
+INPUTS       := $(BUILD)/inputs
+LIBC_MEMBERS := $(INPUTS)/libc/lrexos.lib.list
+LIST_DIFF     = $(if $(1),$(filter-out $(1),$(2))$(filter-out $(2),$(1)),missing)
+STALE         = $(if $(call LIST_DIFF,$(strip $(shell cat $(1) 2>/dev/null)),$(strip $(2))),FORCE)
+
 libc: $(LIBC)
 
-$(LIBC): $(LIBC_OBJS) Makefile
-	@mkdir -p $(dir $@)
-	@rm -f $@
+$(LIBC): $(LIBC_OBJS) $(call STALE,$(LIBC_MEMBERS),$(LIBC_OBJS)) Makefile
+	@mkdir -p $(dir $@) $(dir $(LIBC_MEMBERS))
+	@rm -f $@ $(LIBC_MEMBERS)
 	$(SDAR) -rc $@ $(LIBC_OBJS)
+	@printf '%s\n' '$(LIBC_OBJS)' > $(LIBC_MEMBERS)
 
 # アプリを 1 つ作る規則（AD-29）。$(1) = 置き場所の名前（bin・test-apps）、$(2) = アプリの名前、$(3) = オブジェクト。
-# リンクの出力（.ihx・.noi・.map・.lk）は $(OBJ)/$(1)/ に置き、$(BUILD)/$(1)/ には .lrx だけを置く。
-# リンクの前に、この 4 つと前の .lrx を消す。SDCC は、未定義の記号でリンクが失敗しても 4 つを残す（実測）ので、
-# 失敗したら、もう一度消してから、失敗で終わる（要件 BLD-03）。lrx-builder は、失敗したら .lrx を自分で消す。
+# lrx-builder は、Intel HEX の読み方を check-size.ts と共有するので、両方の道具に依存する。リンクの入力の一覧を
+# $(INPUTS)/$(1)/$(2).lrx.list に書き、今の入力と違えば、必ずリンクし直す（上の libc の規則。同じ名前の別のソースに
+# 変えたときも、オブジェクトのパスが変わるので、リンクし直す）。
+# リンクの出力（.ihx・.noi・.map・.lk）は、使ったライブラリと組なので、.lrx と同じ BUILD の $(APP_LINK)/$(1)/ に
+# 置き（$(BUILD)/$(1)/ には .lrx だけ）、4 つのどれかが無ければ、リンクし直す（テストが .noi・.map を読む）。
+# リンクの前に、この 4 つと、一覧のファイルと、前の .lrx を消す。SDCC は、未定義の記号でリンクが失敗しても
+# 4 つを残す（実測）ので、失敗したら、もう一度消してから、失敗で終わる（要件 BLD-03）。lrx-builder は、失敗したら
+# .lrx を自分で消す。
+APP_LINK := $(BUILD)/link
+# $(call APP_LINK_OUT,<置き場所>,<名前>) は、リンクの出力の 4 つのパス。
+APP_LINK_OUT = $(foreach kind,ihx noi map lk,$(APP_LINK)/$(1)/$(2).$(kind))
+
 define APP_RULE
-$$(BUILD)/$(1)/$(2).lrx: $(3) $$(CRT0) $$(LIBC) tools/lrx-builder.ts
-	@mkdir -p $$(OBJ)/$(1) $$(BUILD)/$(1)
-	@rm -f $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$(OBJ)/$(1)/$(2).map $$(OBJ)/$(1)/$(2).lk $$@
-	$$(SDCC) $$(APP_LDFLAGS) -o $$(OBJ)/$(1)/$(2).ihx $$(CRT0) $(3) -L $$(BUILD)/libc -l lrexos.lib \
-	  || { rm -f $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$(OBJ)/$(1)/$(2).map $$(OBJ)/$(1)/$(2).lk; exit 1; }
-	$$(NODE) tools/lrx-builder.ts $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$@
+$$(BUILD)/$(1)/$(2).lrx: $(3) $$(CRT0) $$(LIBC) $$(call STALE,$$(INPUTS)/$(1)/$(2).lrx.list,$(3) $$(CRT0) $$(LIBC_OBJS)) \
+  $$(if $$(filter-out $$(wildcard $$(call APP_LINK_OUT,$(1),$(2))),$$(call APP_LINK_OUT,$(1),$(2))),FORCE) \
+  tools/lrx-builder.ts tools/check-size.ts
+	@mkdir -p $$(APP_LINK)/$(1) $$(BUILD)/$(1) $$(INPUTS)/$(1)
+	@rm -f $$(call APP_LINK_OUT,$(1),$(2)) $$(INPUTS)/$(1)/$(2).lrx.list $$@
+	$$(SDCC) $$(APP_LDFLAGS) -o $$(APP_LINK)/$(1)/$(2).ihx $$(CRT0) $(3) -L $$(BUILD)/libc -l lrexos.lib \
+	  || { rm -f $$(call APP_LINK_OUT,$(1),$(2)); exit 1; }
+	$$(NODE) tools/lrx-builder.ts $$(APP_LINK)/$(1)/$(2).ihx $$(APP_LINK)/$(1)/$(2).noi $$@
+	@printf '%s\n' '$(3) $$(CRT0) $$(LIBC_OBJS)' > $$(INPUTS)/$(1)/$(2).lrx.list
 endef
-$(foreach src,$(APP_C),$(eval $(call APP_RULE,bin,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/%.rel))))
-$(foreach src,$(TEST_APP_C),$(eval $(call APP_RULE,test-apps,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/%.rel))))
+$(foreach src,$(APP_C),$(eval $(call APP_RULE,bin,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/app/%.rel))))
+$(foreach src,$(TEST_APP_C),$(eval $(call APP_RULE,test-apps,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/test-app/%.rel))))
 
 apps: $(APP_LRX)
 
 test-apps: $(TEST_APP_LRX)
+
+# 初期 FS（AD-30）。rootfs/ の中で消したファイルは、make の時刻の比べ方では分からないので、毎回作り直す
+# （出力は中身だけで決まる）。build/bin/ を読まずに、APP_C のアプリの .lrx を渡す（外したアプリを入れない）
+ROOTFS_DIR ?= rootfs
+
+rootfs: $(APP_LRX) tools/fs-image.ts
+	@mkdir -p $(BUILD)
+	$(NODE) tools/fs-image.ts $(BUILD)/rootfs.json $(ROOTFS_DIR) $(APP_LRX)
 
 # ---- 検査（要件 BLD-04、BLD-05、BSP-05）----
 check: check-size check-common check-warnings
@@ -221,7 +261,8 @@ check-common:
 	@echo "check-common: OK"
 
 # 警告（docs/abi-z80.md の 8.2）: OS と libc は --Werror で、警告を消す指定を 1 つも持たない。アプリは --Werror で、
-# 消すのは warning 323 だけ。warning 85 を消すのは、計画 16.3 の例のファイル（EXAMPLE_C）の 1 つだけ。
+# 消すのは warning 323 だけ。warning 85 を消すのは、計画 16.3 の例のファイル（EXAMPLE_C。確認用のアプリの
+# example.c）の 1 つだけ。
 # ソースの #pragma と _Pragma は、OS・libc・アプリ・確認用のアプリのどれにも置かない。
 OS_DIRS  := $(wildcard arch boards kernel fs shell include)
 APP_DIRS := $(wildcard libc apps commands $(TEST_APP_DIR))
@@ -238,6 +279,8 @@ check-warnings:
 	  echo "check: アプリのビルドの --disable-warning が、323 の 1 つだけではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
 	@case "$(words $(EXAMPLE_C)) $(EXAMPLE_WARNINGS)" in "1 --disable-warning 85") ;; *) \
 	  echo "check: warning 85 を消す指定が、計画 16.3 の例のファイル 1 つだけのものではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
+	@case "$(EXAMPLE_C)" in "$(TEST_APP_DIR)/example.c") ;; *) \
+	  echo "check: warning 85 を消すファイル（$(EXAMPLE_C)）が、計画 16.3 の例（$(TEST_APP_DIR)/example.c）ではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
 	@$(NODE) tools/check-source.ts pragma $(OS_DIRS) $(APP_DIRS)
 	@echo "check-warnings: OK"
 

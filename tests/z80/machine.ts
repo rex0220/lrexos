@@ -50,6 +50,8 @@ const KDATA_START = 0xF000;
 /** アプリの領域（docs/abi-z80.md の 1 章）。SP がここにあれば、アプリのスタック。 */
 export const APP_START = 0x0100;
 export const APP_END = 0xA000;
+/** 引数の領域の始まり（docs/abi-z80.md の 4.1）。アプリのスタックは、ここから下へ伸びる。 */
+export const APP_ARGS = 0x9F00;
 /** スタックの使用量を測るために、起動の前に埋めておく値。 */
 const STACK_FILL = 0xAA;
 /** 1 回に進める T ステート（4 MHz の 1 フレームほど）。 */
@@ -162,6 +164,8 @@ export class LrexMachine {
   private readonly trackStack: boolean;
   /** 命令の後の SP から出した、スタックの深さの最大（trackStack のとき）。 */
   private deepestBySp = 0;
+  /** アプリの領域にあった SP の最小値（trackStack のとき。無ければ APP_ARGS）。 */
+  private lowestAppSp = APP_ARGS;
 
   constructor(options: MachineOptions = {}) {
     this.trackStack = options.trackStack === true;
@@ -390,12 +394,14 @@ export class LrexMachine {
     this.deepestBySp = 0;
     this.spInApp = 0;
     this.spOutside = 0;
+    this.lowestAppSp = APP_ARGS;
   }
 
   /**
    * 命令の後の SP を記録する。0x0000 は空のスタック。OS の変数とスタックの領域（0xF000〜）なら、深さに数える
-   * （変数の領域まで下がっていれば、1 KiB を超える深さになる）。それより下は、OS のスタックではないので、
-   * 命令の数だけ数える: アプリの領域なら spInApp、0 ページと OS のコードの領域なら spOutside（誤った SP）。
+   * （変数の領域まで下がっていれば、1 KiB を超える深さになる）。それより下は、OS のスタックではない:
+   * アプリの領域なら、命令の数（spInApp）と SP の最小値（lowestAppSp。アプリのスタックの深さ。AD-03）を記録する。
+   * 0 ページと OS のコードの領域なら、誤った SP の命令の数（spOutside）を数える。
    */
   private noteSp(sp: number): void {
     if (sp === 0) {
@@ -405,6 +411,7 @@ export class LrexMachine {
       this.deepestBySp = Math.max(this.deepestBySp, KSTACK_END - sp);
     } else if (sp >= APP_START && sp < APP_END) {
       this.spInApp++;
+      this.lowestAppSp = Math.min(this.lowestAppSp, sp);
     } else {
       this.spOutside++;
     }
@@ -433,6 +440,18 @@ export class LrexMachine {
       }
     }
     return 0;
+  }
+
+  /**
+   * 命令の後の SP の最小値から出した、アプリのスタックの使用量（バイト。trackStack のとき）。アプリのスタックは、
+   * 引数の領域（0x9F00）のすぐ下から下へ伸びる（入口の SP は、main_returned を積んだ 0x9EFE。abi-z80.md 4.1）ので、
+   * 0x9F00 からの深さとする。refillStack で測り直す。
+   */
+  appStackUsedBySp(): number {
+    if (!this.trackStack) {
+      throw new Error('appStackUsedBySp needs the trackStack option');
+    }
+    return APP_ARGS - this.lowestAppSp;
   }
 
   /** OS のスタックの使用量（バイト）。2 つの測り方の、大きいほう（docs/architecture.md の AD-03）。 */

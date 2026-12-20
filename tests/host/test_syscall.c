@@ -50,6 +50,31 @@ static void fill(uint16_t address, uint8_t value, size_t length)
     memset(K_APP_PTR(address), value, length);
 }
 
+/* 番地 address から length バイトに、位置ごとに違う値を置く。変わっていないかは unchanged で確かめる。 */
+static uint8_t pattern_at(size_t index)
+{
+    return (uint8_t)(index * 7u + 0x11u);
+}
+
+static void fill_pattern(uint16_t address, size_t length)
+{
+    size_t index;
+    for (index = 0; index < length; index++) {
+        K_APP_PTR(address)[index] = pattern_at(index);
+    }
+}
+
+static int unchanged(uint16_t address, size_t length)
+{
+    size_t index;
+    for (index = 0; index < length; index++) {
+        if (K_APP_PTR(address)[index] != pattern_at(index)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* 番地 address に引数のブロックを置く（位置 0 が番号、1・3・5 が a0・a1・a2。リトルエンディアン）。 */
 static void block_at(uint16_t address, uint8_t number, uint16_t a0, uint16_t a1, uint16_t a2)
 {
@@ -329,8 +354,6 @@ TEST(uname)
 
 TEST(reaches_the_kernel)
 {
-    lrx_stat_t   st;
-    lrx_dirent_t ent;
     start();
     poke_text(TEXT, "/d");
     CHECK_INT(sys(LRX_SYS_MKDIR, TEXT, 0, 0), 0);
@@ -341,9 +364,7 @@ TEST(reaches_the_kernel)
     CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x0500, 5), 5);
     CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
     CHECK_INT(sys(LRX_SYS_STAT, TEXT, RESULT, 0), 0);
-    memcpy(&st, K_APP_PTR(RESULT), sizeof st);
-    CHECK_INT(st.type, LRX_TYPE_FILE);
-    CHECK_INT(st.size, 5);
+    CHECK_MEMORY(RESULT, "\x01\x05\x00\x00\x00"); /* 種類 1（ファイル）と大きさ 5（2.3 の並び） */
     CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 3);
     fill(0x0600, 0, 8);
     CHECK_INT(sys(LRX_SYS_READ, 3, 0x0600, 8), 5);
@@ -354,8 +375,7 @@ TEST(reaches_the_kernel)
     poke_text(TEXT, ".");
     CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
     CHECK_INT(sys(LRX_SYS_READDIR, 3, RESULT, 0), 1);
-    memcpy(&ent, K_APP_PTR(RESULT), sizeof ent);
-    CHECK(strcmp(ent.name, "f") == 0);
+    CHECK_MEMORY(RESULT, "\x01\x05\x00\x00\x00" "f\0");
     CHECK_INT(sys(LRX_SYS_READDIR, 3, RESULT, 0), 0);
     CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
     poke_text(TEXT, "f");
@@ -384,14 +404,85 @@ TEST(block_overlaps_the_result)
     block_at(BLOCK, LRX_SYS_READ, 3, BLOCK + 3, 3);
     CHECK_INT(syscall_dispatch(BLOCK), 3);
     CHECK_MEMORY(BLOCK + 3, "HIJ");
-    /*
-     * stat の結果が、ブロックの a1・a2 に重なる（ホストの構造体は 4 バイトの整列が要るので、BLOCK + 4 に置く。
-     * 奇数の番地は、Z80 の実行テストで確かめる）
-     */
+    /* stat の結果（奇数の番地）が、ブロックの a1・a2 に重なる */
     poke_text(BLOCK + 16, "/f");
-    block_at(BLOCK, LRX_SYS_STAT, BLOCK + 16, BLOCK + 4, 0);
+    block_at(BLOCK, LRX_SYS_STAT, BLOCK + 16, BLOCK + 3, 0);
     CHECK_INT(syscall_dispatch(BLOCK), 0);
-    CHECK_INT(*K_APP_PTR(BLOCK + 4), LRX_TYPE_FILE);
+    CHECK_MEMORY(BLOCK + 3, "\x01\x0A\x00\x00\x00");
+}
+
+/*
+ * ---- 結果は 2.3 の並びで、検査した範囲の中だけに、1 バイトずつ書く（AD-27。Codex のレビュー L1-M01）----
+ * ホストの構造体（8 B・72 B、4 B の整列）の並びでは書かない。奇数の番地と、領域の終わりちょうども通る。
+ * app_area は 0x9FFF でちょうど終わるので、外に書けば ASan が見つける。
+ */
+TEST(results_in_abi_layout)
+{
+    static char    name[LRX_NAME_MAX + 1];
+    static uint8_t big[65600];
+    start();
+    /* stat: 大きさの 4 バイトの順（65,600 = 0x00010040）、奇数の番地、後ろの 3 バイトは変えない */
+    bios_test_fs_put("/big", big, sizeof big);
+    poke_text(TEXT, "/big");
+    fill(0x0601, 0xAA, 8);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x0601, 0), 0);
+    CHECK_MEMORY(0x0601, "\x01\x40\x00\x01\x00\xAA\xAA\xAA");
+    /* ルート（カーネルが答える）と、領域の終わりちょうど */
+    poke_text(TEXT, "/");
+    fill(0x9FFB, 0xAA, 5);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x9FFB, 0), 0);
+    CHECK_MEMORY(0x9FFB, "\x02\x00\x00\x00\x00");
+    /* 失敗したときは、結果の範囲を変えない */
+    poke_text(TEXT, "/none");
+    fill(0x0601, 0xAA, 8);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x0601, 0), -ENOENT);
+    CHECK_MEMORY(0x0601, "\xAA\xAA\xAA\xAA\xAA\xAA\xAA\xAA");
+    /* readdir: 63 バイトの名前を、領域の終わりちょうど（0x9FBB〜0x9FFF。奇数の番地）に */
+    memset(name, 'n', LRX_NAME_MAX);
+    name[LRX_NAME_MAX] = '\0';
+    bios_test_fs_mkdir("/d");
+    {
+        char path[3 + LRX_NAME_MAX + 1] = "/d/";
+        memcpy(path + 3, name, LRX_NAME_MAX + 1);
+        bios_test_fs_put(path, "xyz", 3);
+    }
+    poke_text(TEXT, "/d");
+    CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
+    fill(0x9FBB, 0xAA, LRX_DIRENT_SIZE);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x9FBB, 0), 1);
+    CHECK_MEMORY(0x9FBB, "\x01\x03\x00\x00\x00");
+    CHECK(memcmp(K_APP_PTR(0x9FC0), name, LRX_NAME_MAX) == 0);
+    CHECK_INT(*K_APP_PTR(0x9FFF), 0);
+    /* 一覧の終わり（0）では、結果の範囲の 69 バイトのどれも変えない（作業の場所に残った前の結果も写さない。
+       syscall.md の 3.10。Phase 3 の再レビュー M1-m01） */
+    fill_pattern(0x9FBB, LRX_DIRENT_SIZE);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x9FBB, 0), 0);
+    CHECK(unchanged(0x9FBB, LRX_DIRENT_SIZE));
+    CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
+    /* 失敗（FD の誤り、HostFS の誤り）でも、どれも変えない */
+    fill_pattern(0x9FBB, LRX_DIRENT_SIZE);
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, 0x9FBB, 0), -EBADF);
+    CHECK(unchanged(0x9FBB, LRX_DIRENT_SIZE));
+    poke_text(TEXT, "/d");
+    CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x0701, 0), 1); /* 作業の場所に、前の結果を残す */
+    bios_test_fs_inject(BIOS_TEST_FS_READDIR, 0, -EIO);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x9FBB, 0), -EIO);
+    CHECK(unchanged(0x9FBB, LRX_DIRENT_SIZE));
+    CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
+    /* 短い名前: NUL の後ろは書かない（BIOS と同じ） */
+    poke_text(TEXT, "/");
+    CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
+    fill(0x0701, 0xAA, LRX_DIRENT_SIZE);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x0701, 0), 1);
+    CHECK_MEMORY(0x0701, "\x01\x40\x00\x01\x00" "big\0\xAA");
+    CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
+    /* uname: 奇数の番地と、領域の終わりの 1 つ手前まで */
+    fill(0x9FCF, 0xAA, LRX_UTSNAME_SIZE + 1);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x9FCF, 0, 0), 0);
+    CHECK_MEMORY(0x9FCF, "LrexOS\0");
+    CHECK_INT(*K_APP_PTR(0x9FFF), 0xAA);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
 }
 
 /* ---- 終わり方（3.1、SC-05、abi-z80.md の 4.2）---- */
@@ -489,6 +580,7 @@ int main(void)
     RUN(uname);
     RUN(reaches_the_kernel);
     RUN(block_overlaps_the_result);
+    RUN(results_in_abi_layout);
     RUN(exit_codes);
     RUN(break_at_the_entry);
     RUN(break_discards_input);

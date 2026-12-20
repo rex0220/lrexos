@@ -250,6 +250,21 @@ describe('検査（6.3 の表。EF-08）', () => {
     expect(buildLrx({ ...good, noi: `${good.noi}DEF broken\n` }).bytes).toBeUndefined();
   });
 
+  it('記号の値が 16 ビットを超えたら、イメージの場所を取る前に誤りにする（例外を投げない。Codex のレビュー L2-m01）', () => {
+    const good = input();
+    const list: string[] = [];
+    expect([...parseNoi('DEF a 0xFFFF\nDEF b 0x10000\n', list)]).toEqual([['a', 0xffff]]);
+    expect(list).toEqual(['noi: b is not a 16-bit value (0x10000)']);
+    for (const value of ['10000', '10000000000000000']) {
+      const noi = good.noi.replace(/^DEF s__DATA 0x[0-9A-Fa-f]+$/m, `DEF s__DATA 0x${value}`);
+      expect(noi).not.toBe(good.noi);
+      const result = buildLrx({ ...good, noi });
+      expect(result.bytes).toBeUndefined();
+      // 断った記号は、無い記号として扱う
+      expect(result.errors).toEqual([`noi: s__DATA is not a 16-bit value (0x${value})`, 'symbol: s__DATA is missing']);
+    }
+  });
+
   it('Intel HEX の誤り（チェックサム、終わりの記録が無い）は、検査の誤りになる', () => {
     const good = input();
     const bad = good.ihx.replace(/^(:.{8})(.)/, (_, head: string, digit: string) => `${head}${digit === '0' ? '1' : '0'}`);
@@ -429,8 +444,8 @@ describe('検査（6.3 の表。EF-08）', () => {
     expect(errors(input(layout({ code: 0x9f00 - 0x0100 - 64, initializer: 0, data: 1 }), 64))).toEqual([
       'size: load + image + bss + stack is 0x9F01, more than 0x9F00',
     ]);
-    // 16 ビットを超える和（BSS が 0xFFFF ＋ 2 = 0x10001）
-    expect(errors(input(layout({ data: 0xffff }), 64))).toEqual(['size: load + image + bss + stack is 0x10169, more than 0x9F00']);
+    // 16 ビットを超える和（記号はどれも 16 ビットに収まる。BSS 0xF002 ＋ スタック 0xFFFF）
+    expect(errors(input(layout({ data: 0xf000 }), 0xffff))).toEqual(['size: load + image + bss + stack is 0x1F129, more than 0x9F00']);
   });
 
   it('複数の誤りは、すべて出す（LRX は作らない）', () => {
@@ -514,6 +529,10 @@ describe('コマンドとして動かす（node tools/lrx-builder.ts。EF-13）'
     }
     // 65,535 は使い方としては正しい（収まらないので、検査の誤り）
     expect(tool([...files(input()), `${work}old.lrx`, '65535']).status).toBe(1);
+    // 先頭の 0 の数は問わない（値で決める。Codex のレビュー L2-m02）
+    expect(tool([...files(input()), `${work}old.lrx`, '000064']).status).toBe(0);
+    expect(tool([...files(input()), `${work}old.lrx`, '000063']).status).toBe(1);
+    expect(tool([...files(input()), `${work}old.lrx`, '0000000000065536']).status).toBe(2);
     // 引数の数
     expect(tool([]).status).toBe(2);
     expect(tool([`${work}app.ihx`, `${work}app.noi`]).status).toBe(2);

@@ -103,10 +103,9 @@ void bios_test_fs_set_capacity(size_t bytes);
 /*
  * ---- プログラムの実行（docs/bios.md の 8 章。Phase 3 から）----
  * kernel/kernel.h の app_area・program_start・program_exit の代わり（BIOS の API ではないが、ここに置く）。
- * app_area は、0x0100〜0x9FFF の分に、ホストの構造体の大きさの違いに備えた余り（BIOS_TEST_APP_SLACK）を足した
- * 配列。bios_test_reset が 0 で埋める。
+ * app_area は、0x0100〜0x9FFF のちょうどの大きさの配列（共通の部分は、結果を 1 バイトずつ書き、範囲の外に書かない。
+ * docs/architecture.md の AD-27。外に書けば、ASan が見つける）。bios_test_reset が 0 で埋める。
  */
-#define BIOS_TEST_APP_SLACK 64
 /*
  * アプリの代わりの関数。program_start が、argc と argv の番地で呼ぶ。戻り値は main の戻り値（DE）で、
  * program_start は、その下位 8 ビットを返す（main の RET と同じ）。program_exit が呼ばれたら、その値を返す。

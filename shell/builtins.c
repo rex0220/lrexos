@@ -16,7 +16,9 @@ static const char help_text[] =
     "  cd [dir]        change the current directory\n"
     "  pwd             print the current directory\n"
     "  echo [arg...]   print the arguments\n"
-    "  reboot          restart the OS\n";
+    "  reboot          restart the OS\n"
+    "External commands (in /bin):\n"
+    "  ls [path]   cat [file...]   hello [arg...]\n";
 
 /*
  * カレントディレクトリを変える。引数が無ければ /（要件 CMD-01）。

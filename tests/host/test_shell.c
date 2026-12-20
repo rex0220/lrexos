@@ -35,7 +35,9 @@
     "  cd [dir]        change the current directory\r\n"    \
     "  pwd             print the current directory\r\n"    \
     "  echo [arg...]   print the arguments\r\n"             \
-    "  reboot          restart the OS\r\n"
+    "  reboot          restart the OS\r\n"                  \
+    "External commands (in /bin):\r\n"                     \
+    "  ls [path]   cat [file...]   hello [arg...]\r\n"
 /* ファイルに書いた help（LF のまま） */
 #define HELP_LF                                           \
     "Built-in commands:\n"                                \
@@ -43,7 +45,9 @@
     "  cd [dir]        change the current directory\n"    \
     "  pwd             print the current directory\n"    \
     "  echo [arg...]   print the arguments\n"             \
-    "  reboot          restart the OS\n"
+    "  reboot          restart the OS\n"                  \
+    "External commands (in /bin):\n"                     \
+    "  ls [path]   cat [file...]   hello [arg...]\n"
 
 /* 入力を用意した後に、OS を起動する。OS がテストへ戻った理由（BIOS_TEST_*）を返す。 */
 static int boot(void)

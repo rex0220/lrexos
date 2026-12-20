@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * ls: ディレクトリの中の名前を、2 つの空白で区切って 1 行に出す（要件 8.2。docs/syscall.md の 8 章、SC-21、
+ * SC-24、SC-31、SC-32）。
+ *
+ *   lrex:/$ ls
+ *   bin  dev  etc  home  tmp
+ *   lrex:/$ ls /home/readme.txt
+ *   /home/readme.txt
+ *
+ * - 引数が無ければ、カレントディレクトリ（.）。パスが 2 つ以上なら EINVAL（SC-24）。
+ * - ファイルかデバイスを指定したら、打たれたままの引数と LF を出す（開かない）。
+ * - 一覧は、OS と HostFS が名前のバイト順で返すので、並べ替えない（要件 FS-07）。名前は 1 つずつ書き、
+ *   貯めない（SC-32）。
+ * - Phase 3 は -1 を持たない（Phase 4。すべての引数をパスとして読む）。
+ */
+#include <lrexos.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define STDOUT_FD 1
+
+static lrx_dirent_t entry;
+
+/* text を標準出力に書く。0 か、負のエラー番号を返す */
+static int put(const char *text, size_t length)
+{
+    return lrx_write_all(STDOUT_FD, text, length);
+}
+
+/*
+ * ディレクトリの中の名前を出す。0 か、負のエラー番号（入力と出力のどちらのエラーも）を返す。
+ * readdir が名前を出した後でエラーを返したら、先に行を LF で終える（SC-32）。
+ */
+static int list(const char *path)
+{
+    int fd      = opendir(path);
+    int written = 0;
+    int result;
+    if (fd < 0) {
+        return fd;
+    }
+    while ((result = readdir(fd, &entry)) > 0) {
+        if (written && (result = put("  ", 2)) < 0) {
+            return result;
+        }
+        if ((result = put(entry.name, strlen(entry.name))) < 0) {
+            return result;
+        }
+        written = 1;
+    }
+    if (written) {
+        int newline = put("\n", 1);
+        if (newline < 0) {
+            return newline;
+        }
+    }
+    if (result < 0) {
+        return result;
+    }
+    return closedir(fd);
+}
+
+int main(int argc, char **argv)
+{
+    const char *path = argc == 2 ? argv[1] : ".";
+    lrx_stat_t  st;
+    int         result;
+    if (argc > 2) {
+        result = -EINVAL;
+    } else if ((result = stat(path, &st)) < 0) {
+        /* 下で文を出す */
+    } else if (st.type != LRX_TYPE_DIR) {
+        if ((result = put(path, strlen(path))) == 0) {
+            result = put("\n", 1);
+        }
+    } else {
+        result = list(path);
+    }
+    if (result < 0) {
+        lrx_perror("ls", result);
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}

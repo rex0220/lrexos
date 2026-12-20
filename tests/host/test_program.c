@@ -278,6 +278,31 @@ TEST(sixteen_arguments_and_256_bytes)
     CHECK_INT(bios_test_fs_total_calls(), 0);
 }
 
+/*
+ * 長さの和が 16 ビットで一周する引数（配列 4 B と、65,531 文字と NUL で、ちょうど 65,536）も EINVAL で、ファイルを
+ * 調べない（Codex のレビュー L2-M02。シェルからは起きない）。65,535 文字（和が 4 に戻る）と、2 つ目の引数で
+ * 一周する場合も。
+ */
+TEST(argument_length_does_not_wrap)
+{
+    static char  text[65536];
+    static char *one[2];
+    static char *two[3];
+    header_t     header = good_header();
+
+    memset(text, 'a', sizeof text - 1);
+    start();
+    put_lrx("/bin/x", &header);
+    one[0] = text + sizeof text - 1 - 65531;
+    CHECK_REJECTED(program_run("/bin/none", 1, one), -EINVAL);
+    one[0] = text + sizeof text - 1 - 65535;
+    CHECK_REJECTED(program_run("/bin/x", 1, one), -EINVAL);
+    two[0] = "x";
+    two[1] = text + sizeof text - 1 - 65528; /* 6 + 2 + 65,529 = 65,537 */
+    CHECK_REJECTED(program_run("/bin/x", 2, two), -EINVAL);
+    CHECK_INT(bios_test_fs_total_calls(), 0);
+}
+
 TEST(argument_count_is_checked_first)
 {
     static char *seventeen[K_ARG_MAX + 2] = {"x", "1", "2", "3", "4", "5", "6", "7", "8",
@@ -724,6 +749,7 @@ int main(void)
     RUN(short_reads_are_repeated);
     RUN(arguments);
     RUN(sixteen_arguments_and_256_bytes);
+    RUN(argument_length_does_not_wrap);
     RUN(argument_count_is_checked_first);
     RUN(before_opening);
     RUN(open_errors);

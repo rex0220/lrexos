@@ -102,6 +102,11 @@ export function parseNoi(noi: string, errors: string[]): Map<string, number> {
       continue;
     }
     const value = Number.parseInt(match[2], 16);
+    if (value > 0xffff) {
+      // Z80 の番地に収まらない値（イメージの場所を、検査の前に大きく取らない。EF-08）
+      errors.push(`noi: ${match[1]} is not a 16-bit value (0x${match[2]})`);
+      continue;
+    }
     const before = symbols.get(match[1]);
     if (before !== undefined && before !== value) {
       errors.push(`noi: ${match[1]} has two values (${hex(before)} and ${hex(value)})`);
@@ -312,7 +317,7 @@ function main(argv: readonly string[]): number {
   }
   let stack: number = LRX.stackDefault;
   if (stackText !== undefined) {
-    stack = /^[0-9]{1,5}$/.test(stackText) ? Number(stackText) : -1;
+    stack = /^[0-9]+$/.test(stackText) ? Number(stackText) : -1; // 先頭の 0 の数は問わない（EF-13）
     if (stack < 0 || stack > 0xffff) {
       process.stderr.write(`lrx-builder: the stack size must be a decimal number from 0 to 65535: ${stackText}\n`);
       remove(outPath);

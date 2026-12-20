@@ -938,3 +938,222 @@ Phase 2（v0.2.0）の lrexos の側のコードを書きました。Z80-Lens �
 2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
 3. 確かめたが問題が無かった主な点
 4. Phase 2 を閉じて（v0.2.0）、Phase 3 に進んでよいか
+
+## Phase 3 のコードレビュー
+
+Phase 3（v0.3.0）の lrexos のコードを書きました。Z80-Lens は変えていません（`z80-lens.ref` は `f9db07f` のまま）。新しい指摘の ID は `L1-M01` のように付けてください。
+
+- 対象の変更: `git diff v0.2.0`（Phase 2 を閉じたタグ）から、作業ツリーまでの全体。Step 1〜3 はコミット `fcf4fa4`・`5208f93`・`afb54d5`、Step 4（`ls`・`cat`・初期 FS・測定）は、まだコミットしていません（`git status` で見られます。`commands/`・`rootfs/`・`tools/fs-image.ts`・`tests/tools/fs-image.test.ts`・`tests/z80/rootfs.test.ts` は新しいファイルです）。
+- 設計書の版: `architecture.md` 0.40、`syscall.md` 0.18、`executable-format.md` 0.8、`abi-z80.md` 0.7、`bios.md` 0.14（`requirements.md` 0.19 と `hostfs-protocol.md` 0.12 は、Phase 3 で変えていません）。Phase 3 で足した判断と節は、各文書の変更履歴の Phase 3 の行にまとめてあります。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make`（OS のコードと定数 9,161 B、変数 788 B。`build/bin/` に `hello`・`ls`・`cat`、`build/rootfs.json`）、`make check`、`make test-host`（9 本。3,394 の確認。ASan と UBSan を付けても通る）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・546 件）。スタックの最大は OS 82 B・アプリ 52 B（`build/stack.txt`、付録 C.3）。
+- 道具: SDCC 4.6.0 は `sdcc`・`sdasz80`・`sdar`、Node 24 は `node` で使えます。読み出し専用の環境なので、成果物を書くコマンドは失敗します。確かめるときは、出力を捨てる形（`sdcc -mz80 --opt-code-size --Werror -Iinclude -c <ファイル> -o /dev/null` など）か、すでにある `build/`・`obj/` の中身（`.asm`・`.lst`・`.map`・`.noi`・`size.txt`・`stack.txt`、`build/bin/*.lrx`、`build/rootfs.json`）を使ってください。`build/` と `obj/` は、今のソースから作り直してあります。
+- Z80 のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を、`external/z80-lens`（隣の `../z80-lens` へのリンク）から import します。
+- Phase 4 の範囲（リダイレクト・パイプ・残りの外部コマンド 8 本・`/dev/led`・`/dev/dip`・`ls -1`・数の 3 つの関数）は、まだありません。後の Phase の設計（AD-23 のパイプ、SC-29 など）は、今のコードが妨げになる場合だけ指摘してください。
+
+### 見てほしいこと（共通）
+
+1. **誤り**: 実際に誤って動く入力や順序があるか。あれば、その入力と、期待する動き・実際の動きを書いてください。
+2. **設計書との食い違い**: コードが、要件と設計書の決まり（特に、表で決めた誤りの順。要件 ERR-05）に合っているか。合っていなければ、どちらを直すべきかも書いてください。
+3. **テスト**: テストが見逃す誤り（境界の値、誤りが重なる場合、順序）は無いか。テストが実装の写しになっていて、仕様を確かめていないところは無いか。
+4. **作業の決まり**（`CLAUDE.md`）: 共通の部分に、ポートの番号・SDCC の拡張・固定幅でない整数型への依存・動的なメモリ確保が無いか。補助関数が SDCC のソースの写しでないか。認める警告が `abi-z80.md` 8.2 の表のほかに無いか。スコープを広げていないか。
+5. **後の Phase への備え**: Phase 4（リダイレクト・パイプ・残りのコマンド）で、今の作りが妨げになるところは無いか。ただし、今の Phase に要らない作り込みは勧めないでください。
+
+### 単位 L1: システムコールの入口と振り分け（Step 1）
+
+対象: `arch/z80/syscall.s`・`head.s`、`kernel/syscall.c`・`kernel.h`、`include/lrexos/syscall.h`・`types.h`、`tests/host/test_syscall.c`・`bios_test.c`・`bios_test.h`、`tests/z80/syscall.test.ts`・`asm.ts`・`machine.ts`・`stack.test.ts`。照らす相手: `syscall.md` 1〜3 章・5 章・6 章、`abi-z80.md` 3〜6 章、`architecture.md` 2.2・2.4（AD-27）・3.4〜3.6・AD-03、要件 SYS-01〜SYS-06・ERR-05。
+
+1. **入口**（`syscall.s`）: レジスタの保存と戻し、OS のスタックへの切り替えと戻し（`kernel_sp`）、`program_start` / `program_exit` の流れ、IX を保つこと（`abi-z80.md` の約束）、割り込みと Break の扱いに、誤りは無いか。SDCC の `__sdcccall(1)` の受け渡し（HL・DE、スタックの引数を呼ばれた側が外すこと）と合っているか。
+2. **振り分け**（`syscall.c`）: 番号の検査、引数のブロックの読み方（1 バイトずつ）、アプリの番地の範囲の検査（`syscall.md` の表の順）、結果を書き戻す範囲の検査、EINTR をアプリに見せないこと（SC-16）。16 ビットのあふれ（番地 + 長さ）で、検査を抜ける入力は無いか。
+3. **テストの土台**: 手で組み立てた機械語（`asm.ts`）と `program_start` の直接の呼び出し、SP の数え方（OS のスタックとアプリの領域の SP を分けること）に、誤りを見逃す場合は無いか。
+
+### 単位 L2: LRX・`lrx-builder`・ローダー・コマンドの探し方・後始末（Step 2）
+
+対象: `kernel/program.c`・`fd.c`（`k_fd_save`・`command_cleanup`）、`shell/shell.c`、`include/lrexos/lrx.h`、`tools/lrx-builder.ts`・`check-size.ts`（Intel HEX の読み方を共有）、`tests/host/test_program.c`・`test_shell.c`、`tests/z80/program.test.ts`・`lrx.ts`、`tests/tools/lrx-builder.test.ts`。照らす相手: `executable-format.md` の全体、`architecture.md` 3.2（AD-28）・3.3・3.5（AD-06）、`syscall.md` 9 章、要件 EXE-01〜EXE-07・SH-04・SH-06・MEM-05。
+
+1. **ローダーの検査の順**（`executable-format.md` 4 章の 18 の順）: 2 つ以上の行に当たる入力で、上の行のエラーが返るか。16 ビットのあふれ（順 13・14・16）、開いた後の大きさの取り直し（EF-11）、失敗したときに 1 回だけ閉じること、アプリの領域を順 16 までに書かないこと。
+2. **読み込みと起動**: 32,767 バイトを超えるイメージを分けて読むこと、BSS を 0 で埋めること、引数の置き方（EF-09）、`argc` が 0・17 のときの EINVAL。
+3. **コマンドの探し方と後始末**（AD-28、AD-06）: `/bin/<名前>` の作り方（127 文字の名前）、`/` を含む名前、`-EINTR` と終了コードの扱い。後始末が、FD 3〜7 を閉じ、FD 0〜2 を控えから戻し、tty の読み残しを捨てる順に、Phase 4 のリダイレクトを妨げるところは無いか。
+4. **`lrx-builder`**（6.3 の検査の表、EF-13）: 検査の抜け、OS のローダーと条件が食い違う所、失敗で前の `.lrx` を消すこと。
+
+### 単位 L3: crt0・libc・補助関数・`hello`・確認用のアプリ（Step 3）
+
+対象: `libc/`（`arch/z80/*.s`・`src/*.c`・`include/*.h`）、`apps/hello/hello.c`、`tests/z80/apps/`、`Makefile`（`libc`・`apps`・`test-apps` の規則）、`tools/check-source.ts`、`tests/host/test_libc.c`・`libc_names.h`・`libc_names_end.h`、`tests/z80/abi.test.ts`・`apps.ts`、`tests/tools/build.test.ts`・`check-source.test.ts`、`.github/workflows/ci.yml`。照らす相手: `abi-z80.md` 4 章・7 章・8 章、`syscall.md` 7 章（SC-30・SC-31）・8 章の `hello`、`architecture.md` 1.2・5.1（AD-29）・6.1、要件 EXE-05・EXE-07・SYS-07・BLD-01〜BLD-05。
+
+1. **crt0**: 初期値の写し、`main` への渡し方、`main` から戻ったときと `exit` の流れ（`abi-z80.md` 4 章）。
+2. **補助関数**（`mulint`・`divuint`・`lrx_sdiv`・8 ビットの入口など）: すべての入力で正しい結果か（符号付きの `-32768 / -1`、0 での割り算の決まり、余りの符号）。SDCC が呼ぶときの約束（どのレジスタを壊してよいか、8 ビットの引数と結果の置き場所。`abi-z80.md` 7 章の実測）と合っているか。SDCC のソース（GPL）の写しになっていないか。
+3. **libc の C**（`lrx_write_all`・`lrx_perror`・`lrx_strerror`・`puts` など）: 短い書き込み、エラーの文の表と `kernel/error.c` の一致、ホストのテストの名前の付け替え（`libc_names.h`）で、Z80 とホストの動きが違う所は無いか。
+4. **ビルド**（AD-29）: リンクの失敗で前の `.lrx` が残らないこと、libc を毎回作り直すこと、1 秒の時刻の細かさで古いものが残る場合は無いか。
+
+### 単位 L4: `ls`・`cat`・初期 FS・測定（Step 4。まだコミットしていない）
+
+対象: `commands/ls.c`・`cat.c`、`tools/fs-image.ts`、`rootfs/`、`Makefile`（`rootfs`・`all`・`APP_C`）、`shell/builtins.c`（`help`）、`tests/z80/commands.test.ts`・`rootfs.test.ts`・`stack.test.ts`（アプリのスタック）・`machine.ts`、`tests/tools/fs-image.test.ts`・`build.test.ts`（初期 FS の 3 件）、`docs/architecture.md` の付録 C.3。照らす相手: `syscall.md` 8 章（SC-21・SC-24・SC-31・SC-32、「`cat`・`cp` の写し方」）・10 章、`hostfs-protocol.md` 7 章・9 章（HP-10）、`architecture.md` AD-30・AD-19・AD-03・5.1・6.1、`executable-format.md` 7 章・EF-10、要件 8.2・FS-02・FS-05・FS-07・FS-08・CMD-04・MSR-01。
+
+1. **`ls`**（SC-32）: 名前の区切りと最後の LF、空のディレクトリ、ファイルとデバイス、`readdir` の途中のエラーと LF の順、出力のエラー、引数の数。
+2. **`cat`**: 引数の順、標準入力（tty の Ctrl-D まで）、最初のエラーで止まること、各入力を閉じること、最後に FD 1 を閉じること、0・511・512・513 バイトの境界。
+3. **`fs-image.ts`**（AD-30）: 名前とパスの規則（不正な UTF-8、制御文字、63・127 バイト、深さ 16）、上限（1 MiB、4 MiB、1,024 個）、シンボリックリンク、骨組みとの重なり、出力が `hostfs-protocol.md` 9.2 の正規の形で、Z80-Lens の `importImage` / `exportImage` と往復して同じバイト列になるか。Z80-Lens の検査（`../z80-lens/src/hostfs/`）と条件が食い違う所は無いか。
+4. **測定**（付録 C.3）: 値が `build/size.txt`・`build/stack.txt`・`obj/` の `.rel` と合っているか。アプリのスタックの測り方（AD-03）に、使用量を少なく見せる場合は無いか。
+
+### 選んだ点（意見をください）
+
+要件と設計書に無く、Claude Code が Phase 3 で決めた点です。妥当でないものがあれば、理由と代わりの案を書いてください。
+
+| ID | 決めたこと | 担当 |
+|---|---|---|
+| AD-27 | 共通の部分は、アプリの番地を `uint16_t` で扱い、配列 `app_area` を通してメモリに触る。引数のブロックは 1 バイトずつ読む | L1 |
+| `syscall.md` 1.2 | 番号の名前と引数のブロックの構造体を `include/lrexos/syscall.h` に置く。結果の範囲は、構造体の大きさの定数で検査する | L1 |
+| 6.1 | Step 1 の入口のテストは、手で組み立てた機械語を `program_start` で直接動かす | L1 |
+| AD-28 | 名前に `/` があればそのまま、無ければ `/bin/<名前>` を `program_run` に渡す。正規化は `k_*` に任せる。`-EINTR` と終了コードは表示しない | L2 |
+| AD-06 | `k_fd_save` と `command_cleanup` を `fd.c` に置き、シェルがコマンドの前後に呼ぶ。tty の読み残しを捨てる | L2 |
+| EF-12・EF-13 | `program_run` の形（ヘッダと `stat` の結果は静的な変数）。`lrx-builder` の使い方と終了コード | L2 |
+| `bios.md` 8 章 | テスト用の FS の 1 つのファイルを 65,600 バイトまでにする | L2 |
+| AD-29 | アプリは 1 つの C のファイルから作り、リンクと `lrx-builder` を 1 つの規則で行う。libc は毎回作り直す | L3 |
+| SC-30 | libc は 1 つの関数を 1 つのファイルにし、C の部分はホストでも名前を変えてテストする。数の 3 つの関数は Phase 4 | L3 |
+| SC-31 | コマンドのエラーの文の名前は、打たれた名前ではなく、コマンドの名前 | L3 |
+| `abi-z80.md` 7.2・`syscall.md` 7.4 | 8 ビットの補助関数は、16 ビットに広げて 16 ビットの本体へ渡す。割り算の本体は `__divuint` だけで、符号付きの入口は `__lrx_sdiv` を共有する | L3 |
+| SC-32 | `ls` は名前を 1 つずつ書き（貯めない）、`readdir` の途中のエラーの前に LF を補う | L4 |
+| `syscall.md` 8 章 | Phase 3 の `ls` は `-1` を持たず、すべての引数をパスとして読む。`cat` は 512 バイトの `static` のバッファで読み、最後に FD 1 を閉じる | L4 |
+| AD-30 | 初期 FS は、5 つの骨組み・`rootfs/`・明示した `.lrx` の一覧から作り、毎回作り直す。深さの上限はディレクトリに当てる（Z80-Lens と同じ）。Unicode の正規化はしない | L4 |
+| AD-19 | Phase 3 の `help` に、外部コマンドの 2 行（`External commands (in /bin):` と、`ls`・`cat`・`hello` の使い方）を足す | L4 |
+| AD-03 | アプリのスタックは、アプリの領域の SP の最小値から、`0x9F00` からの深さとして測る（埋めた値は使わない）。768 B を超えたら失敗 | L4 |
+| 6.1 | `ls`・`cat` の libc の関数のエラー（`readdir`・`closedir`・`read`・`close`）は、テストがブレークポイントで戻り値を差し替えて起こす | L4 |
+
+### 出し方（Phase 3 のコードレビュー）
+
+1. 指摘（Critical → Major → Minor。書き方は共通の指示のとおり。コードの指摘には、誤って動く入力か、再現の手順を付けてください）
+2. 「選んだ点」への意見（担当の行）
+3. 確かめたが問題が無かった主な点
+4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）
+
+## Phase 3 のコードの再レビュー
+
+前回のレビュー（`architecture.md` 付録 B.22。L1〜L4 で Major 5・Minor 11）の指摘を、すべて反映しました。反映は、まだコミットしていません（Step 4 とまとめて、`git status`・`git diff` で見られます。前回の対象からの差分が、今回の反映です）。新しい指摘の ID は `M1-m01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.41、`syscall.md` 0.19、`abi-z80.md` 0.8、`bios.md` 0.15、`executable-format.md` 0.9。裁定と、Claude が確かめたこと（直す前のコードで、足したテストが失敗すること）は、付録 B.22 にあります。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make`（OS のコードと定数 8,971 B、変数 857 B）、`make check`、`make test-host`（9 本。3,438 の確認。ASan と UBSan を付けても通る）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・551 件）。スタックの最大は OS 73 B・アプリ 52 B（付録 C.3 を測り直した）。読み出し専用の環境なので、成果物を書くコマンドは失敗します。`build/`・`obj/` は、今のソースから作り直してあります。
+
+### 見てほしいこと
+
+1. 担当の指摘が、それぞれ解決したか（解決・一部・未解決）。
+2. 直しが、新しい誤りを持ち込んでいないか。
+3. 足したテストが、直す前のコードで失敗するか（Claude は、直しを外して失敗することを確かめた。付録 B.22）。テストが、直した実装の写しになっていないか。
+
+### 単位 M1: カーネルとホストのテスト（L1-M01・L1-m01〜m03・L2-M01・L2-M02・L2-m03）
+
+対象: `kernel/syscall.c`・`program.c`、`tests/host/test_syscall.c`・`test_program.c`・`bios_test.c`・`bios_test.h`、`tests/z80/syscall.test.ts`・`program.test.ts`、`docs/syscall.md` 1.1、`docs/abi-z80.md` AB-03、`docs/bios.md` BD-09・8 章、`docs/architecture.md` AD-27・付録 C.3。照らす相手: 付録 B.22 の表、`syscall.md` 2.3・3 章、`abi-z80.md` 3 章、要件 SYS-01〜SYS-06・EXE-04。
+
+1. **結果の書き方**（L1-M01）: 作業の場所（`union`）で受け、成功したときだけ 1 バイトずつ書く形で、`stat`・`readdir`・`uname` の結果が ABI の並び（5 B・69 B・48 B）になるか。失敗のとき、`readdir` の終わり（0）のとき、結果の場所が変わらないか。結果の場所が引数のブロックと重なるときの決まり（前と同じ）を変えていないか。
+2. **引数の置き方**（L2-M01・L2-M02）: `args_fit` の数え方（残りから 1 バイトずつ引く）が、境界（ちょうど入る・1 バイト足りない・合計が 16 ビットを越える）で正しいか。`place_args` の番地の計算に、32,767 を超えるポインタの差が残っていないか。
+3. **テスト**（L1-m02・L1-m03）: ブロックの上端のテストと、メモリが変わらないことのテストが、仕様（`abi-z80.md` 3 章）を確かめているか。
+
+### 単位 M2: 道具・ビルド・libc・初期 FS（L2-m01・L2-m02・L3-M01・L3-M02・L3-m01・L3-m02・L4-m01〜m03）
+
+対象: `tools/lrx-builder.ts`、`Makefile`（`LIBC_MEMBERS`、LRX の規則の依存、`check-warnings`、`rootfs`）、`libc/src/strlen.c`、`tests/tools/lrx-builder.test.ts`・`build.test.ts`・`fs-image.test.ts`、`tests/host/test_libc.c`、`tests/z80/machine.ts`、`docs/executable-format.md` 6.3・EF-13、`docs/abi-z80.md` 8.2、`docs/syscall.md` 7.4、`docs/architecture.md` AD-29・13 章・6.1。照らす相手: 付録 B.22 の表、要件 BLD-01〜BLD-05、`hostfs-protocol.md` 9 章（HP-10）。
+
+1. **ライブラリの作り直し**（L3-M01）: 一覧のファイル（`obj/libc/members`）を、中身が変わったときだけ書き換える形で、ソースを消した・足したときに作り直し、何も変えない `make` では何も作り直さないか。一覧を書く行の `+`（`make -n` でも動かす）が、`make -n`・`make -q`・`make -t` で困る動きをしないか。GNU Make 3.81（時刻は 1 秒の単位）で、古いものが残る場合は無いか。
+2. **道具**（L2-m01・L2-m02・L3-M02）: `lrx-builder` が、16 ビットを超える記号の値を、確保の前に断るか。スタックの指定の読み方が EF-13 と合うか。
+3. **そのほか**（L3-m01・L3-m02・L4-m01〜m03）: `strlen` の数え方、`check-warnings` の例のファイルの検査、初期 FS の往復のテストがバイト列で比べること、`make rootfs` が置き場所を作ること。
+
+### 出し方（Phase 3 のコードの再レビュー）
+
+1. 反映の判定の表（担当の指摘ごとに、解決・一部・未解決）
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか
+
+## Phase 3 のコードの再レビュー（2 回目）
+
+前回の再レビュー（`architecture.md` 付録 B.23。M1 は Minor 2、M2 は Major 1・Minor 1）の指摘を、すべて反映しました。まだコミットしていません（`git diff` で、Step 4 とまとめて見られます）。新しい指摘の ID は `N1-m01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.42（AD-29・13 章の表・付録 B.22・B.23）。ほかの設計書は、前回から変えていません。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make`（OS は前回と同じ大きさ）、`make check`、`make test-host`（9 本。3,444 の確認。ASan と UBSan を付けても通る）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・553 件）。読み出し専用の環境なので、成果物を書くコマンドは失敗します。`build/`・`obj/` は、今のソースから作り直してあります。
+
+### 見てほしいこと
+
+1. 4 件の指摘が、それぞれ解決したか（解決・一部・未解決）。特に M2-M01: 一覧とライブラリ・`.lrx` が同じ秒のとき、`make apps` と `make test-apps` を別に動かしたとき、作るのに失敗したとき、`OBJ`・`BUILD`・`LIBC_C` を変えたときに、古いライブラリや、古いライブラリでリンクした `.lrx` が残る場合は無いか。
+2. 直しが、新しい誤りを持ち込んでいないか（`make -n`・`make -q`・`make -t`、何も変えない `make`、`make clean`、CI の GNU Make 4.3 での動き）。
+3. 足したテストが、直す前の Makefile とテストで失敗するか（Claude は、直しを外して失敗することを確かめた。付録 B.23）。テストが、直した実装の写しになっていないか。
+
+### 単位 N1: 4 件の反映
+
+対象: `Makefile`（`LIBC_MEMBERS`・`LIBC_DIFF`・`LIBC_STALE`、libc の規則、`APP_RULE`）、`tests/tools/build.test.ts`（`stampAll`・`age`・`ahead` と、libc の 3 つのテスト、`make apps` のテスト）、`tests/host/test_syscall.c`（`results_in_abi_layout`）、`docs/architecture.md` の AD-29・13 章の表・付録 B.22・B.23。照らす相手: 付録 B.23 の表、要件 BLD-01〜BLD-05、`syscall.md` 3.10。
+
+### 出し方（Phase 3 のコードの再レビュー（2 回目））
+
+1. 反映の判定の表（指摘ごとに、解決・一部・未解決）
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか
+
+## Phase 3 のコードの再レビュー（3 回目）
+
+前回の再レビュー（`architecture.md` 付録 B.24。Major 1・Minor 1）の指摘を、反映しました。まだコミットしていません。新しい指摘の ID は `O1-m01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.43（AD-29・5.1 の表・付録 B.24）。ほかの設計書は、前回から変えていません。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make check`、`make test-host`（3,444 の確認）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・555 件）。`build/`・`obj/` は、今のソースから作り直してあります（`build/libc-lists/` が新しい置き場所です）。
+
+### 見てほしいこと
+
+1. N1-M01・N1-m01 が解決したか（解決・一部・未解決）。特に、一覧を `$(BUILD)/libc-lists/` に置く形で、`OBJ`・`BUILD`・`LIBC_C`・`APP_C`・`TEST_APP_DIR` をどう組み合わせて変えても、古いライブラリや、古いライブラリでリンクした `.lrx` が残る場合が無いか。
+2. 直しが、新しい誤りを持ち込んでいないか（`make clean`、初期 FS の `/bin` に `.lrx` だけが入ること、`make -n`・`make -q`）。
+3. 足した 2 つのテスト（`OBJ` と `BUILD` を片方ずつ変える）が、直す前の形で失敗する理由があるか。
+
+### 単位 O1: 2 件の反映
+
+対象: `Makefile`（`LIBC_LISTS`・`LIBC_MEMBERS`・`LIBC_STALE`、libc の規則、`APP_RULE`）、`tests/tools/build.test.ts`（libc の作り直しのテスト）、`docs/architecture.md` の AD-29・5.1 の表・付録 B.24。照らす相手: 付録 B.24 の表、AD-30、要件 BLD-01〜BLD-05。
+
+### 出し方（Phase 3 のコードの再レビュー（3 回目））
+
+1. 反映の判定の表
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか
+
+## Phase 3 のコードの再レビュー（4 回目）
+
+前回の再レビュー（`architecture.md` 付録 B.25。Major 1）の指摘を、反映しました。まだコミットしていません。新しい指摘の ID は `P1-m01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.44（AD-29・5.1・13 章の表・付録 B.25）。ほかの設計書は、前回から変えていません。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make check`、`make test-host`（3,444 の確認）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・556 件）。`build/`・`obj/` は、今のソースから作り直してあります（アプリのリンクの出力は、`build/link/` が新しい置き場所です）。
+
+### 見てほしいこと
+
+1. O1-M01 が解決したか（解決・一部・未解決）。アプリのリンクの出力を `$(BUILD)/link/` に置き、`.noi` が無ければリンクし直す形で、`OBJ`・`BUILD`・`LIBC_C`・`APP_C`・`TEST_APP_DIR` をどう組み合わせて変えても、`.lrx` と、テストが読む `.noi`・`.map` が食い違う場合が無いか。
+2. 直しが、新しい誤りを持ち込んでいないか（リンクの失敗で途中の成果物を残さないこと（BLD-03）、`build/bin/` と初期 FS の `/bin` に `.lrx` だけが入ること、`make -n`・`make -q`、何も変えない `make apps`・`make test-apps`）。
+3. 足したテストが、直す前の形で失敗する理由があるか。
+
+### 単位 P1: 1 件の反映
+
+対象: `Makefile`（`APP_LINK`・`APP_RULE`）、`tests/z80/apps.ts`、`tests/tools/build.test.ts`（`make apps` のテスト、libc の作り直しのテスト、リンクの失敗のテスト）、`docs/architecture.md` の AD-29・5.1・13 章の表・付録 B.25。照らす相手: 付録 B.25 の表、AD-22・AD-30、要件 BLD-01〜BLD-05。
+
+### 出し方（Phase 3 のコードの再レビュー（4 回目））
+
+1. 反映の判定の表
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか
+
+## Phase 3 のコードの再レビュー（5 回目）
+
+前回の再レビュー（`architecture.md` 付録 B.26。Major 1）の指摘を、反映しました。まだコミットしていません。新しい指摘の ID は `Q1-m01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.45（AD-29・5.1・13 章の表・付録 B.26）。ほかの設計書は、前回から変えていません。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make check`、`make test-host`（3,444 の確認）、`npm run typecheck`、`npm test`（Vitest 15 ファイル・557 件）。`build/`・`obj/` は、今のソースから作り直してあります（入力の一覧は `build/inputs/`、アプリのリンクの出力は `build/link/`）。
+- B.23 から B.26 まで、Major は 1 回に 1 件ずつ、どれも「make の作り直しの判定の抜け」（AD-29）でした。今回は、1 件ずつではなく、残りを 1 回で洗い出してください。
+
+### 見てほしいこと
+
+1. P1-M01 が解決したか（解決・一部・未解決）。
+2. **作り直しの判定の全体**: libc とアプリの成果物（`.rel`、ライブラリ、`.lrx`、`build/link/` の出力、初期 FS）のそれぞれについて、出来上がりを決める入力（ソース、ヘッダ、Makefile の変数（`OBJ`・`BUILD`・`LIBC_C`・`APP_C`・`TEST_APP_DIR`・コンパイルとリンクの設定）、道具）をすべて挙げ、その入力の変化を、(a) 中身で比べている、(b) 時刻だけで比べている、(c) 比べていない、に分けてください。(b) と (c) のうち、変えたのに古い成果物が正しいものとして残る場合を、すべて指摘してください。
+3. ただし、GNU Make が時刻で比べる、ふつうのソースの書き換え（同じパスのファイルを、作った後の秒に書き換える）は、指摘にしないでください（make の前提で、AD-29 の対象ではありません）。同じ秒の中の書き換えも、すべての make に共通の限りとして扱います。指摘にするのは、パスや変数を変えたときに起きるものです。
+
+### 単位 Q1: 作り直しの判定の全体
+
+対象: `Makefile` の libc・アプリ・確認用のアプリ・`rootfs` の規則、`tests/tools/build.test.ts`、`docs/architecture.md` の AD-29・AD-30・5.1・付録 B.22〜B.26。照らす相手: 要件 BLD-01〜BLD-05、計画書 22.3。
+
+### 出し方（Phase 3 のコードの再レビュー（5 回目））
+
+1. 反映の判定の表
+2. 入力の表（成果物ごとに、入力と、(a)・(b)・(c) の分け）
+3. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+4. 確かめたが問題が無かった主な点
+5. Phase 3 を閉じて（v0.3.0）、Phase 4 に進んでよいか

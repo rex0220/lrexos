@@ -163,6 +163,25 @@ describe('入口と、アプリの始まりと終わり（abi-z80.md の 5・6 �
     expect(word(machine, STACK - 6)).toBe(SUB + 1); // RST の次の番地
     expect(machine.peek(0x9000, STACK - 6 - 0x9000).every((byte) => byte === GUARD)).toBe(true);
   });
+
+  it('システムコールは、結果の範囲のほかのアプリのメモリを変えない（ブロックの 7 バイトと、SP より上の引数の領域を含む。abi-z80.md の 10 章）', () => {
+    const machine = new LrexMachine();
+    machine.poke(DATA, ascii('ok\n'));
+    machine.poke(DATA_2, cstring('/'));
+    const write = sysargs(SYS.WRITE, 1, DATA, 3);
+    const stat = sysargs(SYS.STAT, DATA_2, RECORD + 1);
+    machine.poke(BLOCK, write);
+    machine.poke(BLOCK + 8, stat);
+    machine.poke(RECORD, new Array<number>(7).fill(GUARD));
+    const args = [...pattern(256, 5)];
+    machine.poke(0x9F00, args);
+    const run = start(machine, code(ld.hl(BLOCK), rst08, ld.hl(BLOCK + 8), rst08, ld.de(0), ret), { console: true });
+    expect(run.output).toBe('ok\r\n');
+    expect(machine.peek(BLOCK, 7)).toEqual(write);
+    expect(machine.peek(BLOCK + 8, 7)).toEqual(stat);
+    expect(machine.peek(0x9F00, 256)).toEqual(args);
+    expect(machine.peek(RECORD, 7)).toEqual([GUARD, LRX_TYPE.DIR, 0, 0, 0, 0, GUARD]); // 結果の前後は変わらない
+  });
 });
 
 describe('引数のブロックと番号（syscall.md の 1.2・1.3。要件 SYS-02、ERR-05）', () => {
@@ -223,14 +242,16 @@ describe('引数のブロックと番号（syscall.md の 1.2・1.3。要件 SYS
 
   it('ブロックの 7 バイトがアプリの領域に収まらなければ EFAULT（番号を読む前。16 ビットのあふれを含む）', () => {
     const machine = new LrexMachine();
-    // 収まる: 0x0100〜0x0106 と 0x9FF9〜0x9FFF。どちらも close(99) で、EBADF が返る
+    // 収まる: 0x0100〜0x0106 の close(99) は EBADF。上の端の 0x9FF9〜0x9FFF は close(2) で、引数を正しく読めば 0
+    // （先に呼んでから、重なる 0x9FFA のブロックを置く）
     machine.poke(0x0100, sysargs(SYS.CLOSE, 99));
-    machine.poke(0x9FF9, sysargs(SYS.CLOSE, 99));
+    machine.poke(0x9FF9, sysargs(SYS.CLOSE, 2));
+    expect(callBlocks(machine, [0x0100, 0x9FF9])).toEqual([-errno('EBADF'), 0]);
     // 収まらない 0x9FFA: 6 バイトだけ置く（7 バイト目は 0xA000 の OS のコード）
     machine.poke(0x9FFA, sysargs(SYS.CLOSE, 99).slice(0, 6));
     const efault = -errno('EFAULT');
-    expect(callBlocks(machine, [0x0100, 0x9FF9, 0x9FFA, 0xA000, 0x00FF, 0x00FA, 0x0000, 0xFFFA, 0xFFFF]))
-      .toEqual([-errno('EBADF'), -errno('EBADF'), efault, efault, efault, efault, efault, efault, efault]);
+    expect(callBlocks(machine, [0x9FFA, 0xA000, 0x00FF, 0x00FA, 0x0000, 0xFFFA, 0xFFFF]))
+      .toEqual([efault, efault, efault, efault, efault, efault, efault]);
   });
 
   it('番地の引数は、k_* の検査より先（1.3 の例: read(99, 0x9FF0, 40000) は EFAULT、read(99, 0x0100, 40000) は EBADF）', () => {

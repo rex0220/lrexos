@@ -6,21 +6,29 @@
 //     埋めた値と違っている、いちばん下の番地から出す（SP を通さない書き込みも、値が違っていれば見つかる）
 // 場面ごとに埋め直して SP の記録を消すので、場面ごとの深さが分かる。
 // 768 B（1 KiB の 75%）を超えたら失敗にする。測った値は build/stack.txt に書く（CI の記録に残す）。
+// C のアプリの場面では、アプリのスタック（LRX の既定は 1,024 B。0x9F00 から下）の使用量も、SP から測って書く
+// （同じく 768 B を超えたら失敗。executable-format.md の EF-06 と 7 章の「各 Phase で、コマンドごとのスタックの
+// 使用量を測って記録する」）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { SYS, code, halt, ld, ret, rst08, startProgram, syscall, sysargs } from './asm';
 import { BUF, Bios, O, RECORD, errno, pattern } from './bios';
 import { Kernel } from './kernel';
 import { cApp } from './apps';
+import { LRX } from '../../tools/lrx-builder.ts';
 import { calls, cstring, fsWithPrograms, hello, lrx } from './lrx';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
 const STACK_SIZE = KSTACK_END - KSTACK_START;
 /** テストが失敗にする使用量（AD-03）。 */
 const STACK_ALARM = 768;
+/** アプリのスタックの既定の大きさ（executable-format.md の EF-06。lrx-builder の既定）。 */
+const APP_STACK_SIZE = LRX.stackDefault;
 
 /** 場面の名前、SP から出した値、埋めた値から出した値。 */
 const measured: [string, number, number][] = [];
+/** C のアプリの場面の名前と、アプリのスタックの使用量（SP から出した値）。 */
+const appMeasured: [string, number][] = [];
 
 /** machine の今の測定値を記録して、使用量（2 つの大きいほう）を返す。 */
 function record(name: string, machine: LrexMachine): number {
@@ -72,6 +80,14 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     lines.push('');
     lines.push('by SP: lowest SP after each instruction. by fill: lowest overwritten byte of the 0xAA fill.');
     lines.push(`maximum ${maximum} B of ${STACK_SIZE} B (the tests fail above ${STACK_ALARM} B)`);
+    if (appMeasured.length > 0) {
+      lines.push('', 'app stack (C apps, from 0x9F00)          by SP');
+      for (const [name, bySp] of appMeasured) {
+        lines.push(`${name.padEnd(42)}${String(bySp).padStart(4)} B`);
+      }
+      const appMaximum = Math.max(...appMeasured.map(([, bySp]) => bySp));
+      lines.push('', `app stack maximum ${appMaximum} B of ${APP_STACK_SIZE} B (the tests fail above ${STACK_ALARM} B)`);
+    }
     mkdirSync(new URL('../../build/', import.meta.url), { recursive: true });
     writeFileSync(new URL('../../build/stack.txt', import.meta.url), `${lines.join('\n')}\n`);
   });
@@ -280,10 +296,13 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('C のアプリの実行（crt0・libc・補助関数。シェルから。Phase 3 Step 3）', () => {
+  it('C のアプリの実行（crt0・libc・補助関数・ls・cat。シェルから。Phase 3 Step 3・4）', () => {
     const machine = tracked({
       hostFs: fsWithPrograms({
         '/bin/hello': cApp('bin', 'hello').lrx,
+        '/bin/ls': cApp('bin', 'ls').lrx,
+        '/bin/cat': cApp('bin', 'cat').lrx,
+        '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
         '/bin/abi': cApp('test-apps', 'abi').lrx,
         '/bin/arith': cApp('test-apps', 'arith').lrx,
         '/bin/example': cApp('test-apps', 'example').lrx,
@@ -294,6 +313,20 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       ['C app: example (puts)', () => void machine.line('example')],
       ['C app: abi (exit)', () => void machine.line('abi exit 7')],
       ['C app: arith (helpers)', () => void machine.line('arith')],
+      ['command: ls / and ls /dev', () => {
+        machine.line('ls /');
+        machine.line('ls /dev');
+      }],
+      ['command: ls (file, error)', () => {
+        machine.line('ls /home/readme.txt');
+        machine.line('ls /nosuch');
+      }],
+      ['command: cat (1,300 B, 2 files)', () => void machine.line('cat /home/data /home/readme.txt')],
+      ['command: cat (tty until Ctrl-D)', () => {
+        machine.line('cat');
+        machine.line('a line for cat');
+        machine.type('\x04');
+      }],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {
         const k = new Kernel(machine);
@@ -308,6 +341,10 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
       expect(machine.spInApp, name).toBeGreaterThan(0);
       expect(machine.spOutside, name).toBe(0);
+      const appUsed = machine.appStackUsedBySp();
+      appMeasured.push([name, appUsed]);
+      expect(appUsed, name).toBeGreaterThan(2); // main_returned の 2 B より深い
+      expect(appUsed, name).toBeLessThanOrEqual(STACK_ALARM);
     }
     expect(machine.fs?.handles()).toEqual([]); // /dev/led は HostFS のハンドルを持たない
   });

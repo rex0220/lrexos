@@ -3,7 +3,8 @@
 // C のソースの検査（docs/architecture.md の 1.2 と 5.1。要件 BSP-01、BSP-05、BLD-04）。
 //
 //   node tools/check-source.ts common <ディレクトリ>...   共通の部分: SDCC の拡張と、認めていない include
-//   node tools/check-source.ts pragma <ディレクトリ>...   OS のソース: #pragma と _Pragma
+//   node tools/check-source.ts libc <ディレクトリ>...     libc の C: common と同じ。libc の 4 つのヘッダも include してよい
+//   node tools/check-source.ts pragma <ディレクトリ>...   OS・libc・アプリのソース: #pragma と _Pragma
 //
 // 終了コード: 0 = 合格、1 = 違反がある、2 = 使い方かファイルの誤り（検査が動かなかった）。
 // Node 24 が、型を取り除いてそのまま動かす（docs/architecture.md の AD-11）。外部の部品は使わない。
@@ -20,6 +21,9 @@ export const SDCC_EXTENSIONS: readonly string[] = ['__sfr', '__at', '__naked', '
 
 /** 共通の部分が include してよい、処理系のヘッダ。 */
 export const SYSTEM_HEADERS: readonly string[] = ['stdint.h', 'stddef.h'];
+
+/** libc の C のソースが、そのほかに include してよい、libc のヘッダ（docs/syscall.md の SC-11、SC-30）。 */
+export const LIBC_HEADERS: readonly string[] = ['lrexos.h', 'stdio.h', 'string.h', 'stdlib.h'];
 
 /** ファイルを取り込む指令。認めるのは #include だけ（ほかは、処理系の拡張）。 */
 const INCLUDE_DIRECTIVES: readonly string[] = ['include', 'include_next', 'import'];
@@ -299,7 +303,7 @@ function hasIncludeFindings(line: LogicalLine, requirement: string, findings: Fi
     if (word.startsWith('__has_include')) {
       findings.push({
         line: line.line,
-        message: `${word} in the OS source (the check cannot read its header name as SDCC does) (${requirement})`,
+        message: `${word} in the source (the check cannot read its header name as SDCC does) (${requirement})`,
       });
     }
   }
@@ -311,16 +315,18 @@ function identifiers(text: string): string[] {
 }
 
 /**
- * 共通の部分の 1 つのファイルを検査する。
+ * 共通の部分（libc を検査するときは libc）の 1 つのファイルを検査する。
  * quotedHeaderAllowed は、「"名前"」の形の include を、認めるかどうかを答える（ファイルの場所から調べる）。
+ * libc が true なら、libc の 4 つのヘッダ（LIBC_HEADERS）の include も認め、文の「the common part」を「libc」にする。
  */
-export function checkCommonText(source: string, quotedHeaderAllowed: (name: string) => boolean): Finding[] {
+export function checkCommonText(source: string, quotedHeaderAllowed: (name: string) => boolean, libc = false): Finding[] {
+  const part = libc ? 'libc' : 'the common part';
   const scanned = scanSource(source);
   const findings: Finding[] = spacedContinuationFindings(scanned);
   for (const line of scanned.lines) {
     for (const word of identifiers(line.bare)) {
       if (SDCC_EXTENSIONS.includes(word)) {
-        findings.push({ line: line.line, message: `SDCC extension ${word} in the common part (BSP-05)` });
+        findings.push({ line: line.line, message: `SDCC extension ${word} in ${part} (BSP-05)` });
       }
     }
     hasIncludeFindings(line, 'BSP-01', findings);
@@ -334,20 +340,23 @@ export function checkCommonText(source: string, quotedHeaderAllowed: (name: stri
     if (!found.plain) {
       allowed = false; // 「#」や名前の前に、ふつうの空白でない文字がある
     } else if (found.name === 'include' && system?.[1] !== undefined) {
-      allowed = SYSTEM_HEADERS.includes(system[1]) || /^lrexos\/[a-z0-9_]+\.h$/.test(system[1]);
+      allowed =
+        SYSTEM_HEADERS.includes(system[1]) ||
+        (libc && LIBC_HEADERS.includes(system[1])) ||
+        /^lrexos\/[a-z0-9_]+\.h$/.test(system[1]);
     } else if (found.name === 'include' && quoted?.[1] !== undefined) {
       // 名前は .h で終わること（検査は .c と .h を調べる。ほかの名前のファイルの中身は、調べられない）
       allowed = quoted[1].endsWith('.h') && quotedHeaderAllowed(quoted[1]);
     }
     if (!allowed) {
-      findings.push({ line: line.line, message: `include not allowed in the common part: #${found.name} ${found.rest} (BSP-01)` });
+      findings.push({ line: line.line, message: `include not allowed in ${part}: #${found.name} ${found.rest} (BSP-01)` });
     }
   }
   return findings.sort((a, b) => a.line - b.line);
 }
 
 /**
- * OS の 1 つのファイルに、警告を消すための #pragma と _Pragma が無いことを検査する。
+ * OS・libc・アプリの 1 つのファイルに、警告を消すための #pragma と _Pragma が無いことを検査する。
  * あわせて、include する名前が .h で終わることを確かめる（中身を調べられないファイルを、取り込ませない）。
  */
 export function checkPragmaText(source: string): Finding[] {
@@ -356,7 +365,7 @@ export function checkPragmaText(source: string): Finding[] {
   for (const line of scanned.lines) {
     const found = directive(line);
     if (found?.name === 'pragma') {
-      findings.push({ line: line.line, message: '#pragma in the OS source (BLD-04)' });
+      findings.push({ line: line.line, message: '#pragma in the source (BLD-04)' });
     }
     // 検査は .c と .h を調べる。ほかの名前のファイルや、マクロで書いた名前を include されると、その中身を調べられない
     hasIncludeFindings(line, 'BLD-04', findings);
@@ -367,7 +376,7 @@ export function checkPragmaText(source: string): Finding[] {
       });
     }
     if (identifiers(line.bare).includes('_Pragma')) {
-      findings.push({ line: line.line, message: '_Pragma in the OS source (BLD-04)' });
+      findings.push({ line: line.line, message: '_Pragma in the source (BLD-04)' });
     }
   }
   return findings.sort((a, b) => a.line - b.line);
@@ -400,7 +409,7 @@ export interface SourceResult {
 }
 
 /** ディレクトリの下の C のソースを検査する。ディレクトリが無いか、読めなければ、例外を投げる。 */
-export function checkDirectories(mode: 'common' | 'pragma', directories: readonly string[]): SourceResult {
+export function checkDirectories(mode: 'common' | 'libc' | 'pragma', directories: readonly string[]): SourceResult {
   const files: string[] = [];
   for (const directory of directories) {
     if (!existsSync(directory) || !statSync(directory).isDirectory()) {
@@ -430,7 +439,7 @@ export function checkDirectories(mode: 'common' | 'pragma', directories: readonl
             }
             const real = realpathSync.native(target);
             return roots.some((root) => isInside(real, root));
-          });
+          }, mode === 'libc');
     for (const finding of findings) {
       violations.push(`${file}:${finding.line}: ${finding.message}`);
     }
@@ -440,8 +449,8 @@ export function checkDirectories(mode: 'common' | 'pragma', directories: readonl
 
 function main(argv: readonly string[]): number {
   const [mode, ...directories] = argv;
-  if ((mode !== 'common' && mode !== 'pragma') || directories.length === 0) {
-    process.stderr.write('usage: node tools/check-source.ts common|pragma <directory>...\n');
+  if ((mode !== 'common' && mode !== 'libc' && mode !== 'pragma') || directories.length === 0) {
+    process.stderr.write('usage: node tools/check-source.ts common|libc|pragma <directory>...\n');
     return 2;
   }
   let result: SourceResult;

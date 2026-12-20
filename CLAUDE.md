@@ -89,11 +89,12 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 
 | コマンド | すること |
 |---|---|
-| `make` | OS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt`）。SDCC 4.6.0 と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
-| `make check` | 大きさと配置、共通の部分（SDCC の拡張と include）、警告の設定を検査する |
-| `make test-host` | ホストの C のテスト（共通の部分を、テスト用の BIOS で確かめる。SDCC は要らない） |
+| `make` | OS とアプリをビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt` と、`build/bin/*.lrx`）。SDCC 4.6.0（`sdar` を含む）と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
+| `make test-apps` | 確認用のアプリ（`tests/z80/apps/`）を `build/test-apps/*.lrx` に作る。`all` には含めない |
+| `make check` | 大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する |
+| `make test-host` | ホストの C のテスト（共通の部分と libc の C を、テスト用の BIOS と `lrx_syscall` で確かめる。SDCC は要らない） |
 | `npm install`（初めの 1 回） | テストの道具（Vitest・TypeScript）を入れる |
-| `npm test` | Z80 の実行テストと、道具・ビルドのテスト。先に `make all link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`）。スタックの実測を `build/stack.txt` に書く |
+| `npm test` | Z80 の実行テストと、道具・ビルドのテスト。先に `make all test-apps link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`）。スタックの実測を `build/stack.txt` に書く |
 | `npm run typecheck` | テストと道具の型検査 |
 | `make clean` | `obj/`・`build/` と、作ったヘッダを消す |
 

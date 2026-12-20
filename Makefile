@@ -3,7 +3,10 @@
 # LrexOS のビルド（SDCC 4.6.0 と sdasz80。docs/architecture.md の 5 章）。
 #
 #   make            OS のイメージ（build/lrexos.ihx）、記号の一覧（.noi）、リンカーのマップ（.map）、
-#                   大きさの報告（build/size.txt）。大きさと配置が決まりに外れると、失敗する
+#                   大きさの報告（build/size.txt）と、アプリ（build/bin/*.lrx）。大きさと配置が決まりに外れると、失敗する
+#   make libc       libc のライブラリ（build/libc/lrexos.lib）
+#   make apps       アプリ（build/bin/*.lrx。Phase 3 は hello）
+#   make test-apps  確認用のアプリ（build/test-apps/*.lrx。tests/z80/apps/ から。npm test の前に作る）
 #   make check      大きさと配置、共通の部分（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
 #   make test-host  共通の部分を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
 #   make link       Z80-Lens の作業コピーへのリンク（external/z80-lens）を作る。npm test の前に要る
@@ -16,6 +19,7 @@
 
 SDCC   ?= sdcc
 SDAS   ?= sdasz80
+SDAR   ?= sdar
 HOSTCC ?= cc
 NODE   ?= node
 
@@ -62,9 +66,9 @@ KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOAR
                $(COMMON_C:%.c=$(OBJ)/%.rel)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel check check-size check-common check-warnings test-host link clean FORCE
+.PHONY: all kernel libc apps test-apps check check-size check-common check-warnings test-host link clean FORCE
 
-all: kernel
+all: kernel apps
 
 FORCE:
 
@@ -121,6 +125,80 @@ $(BUILD)/size.txt: $(KERNEL_OBJS) tools/check-size.ts VERSION $(wildcard $(KERNE
 	@cp $(LINK_OUT) $(BUILD)/
 	$(NODE) tools/check-size.ts $(BUILD)/lrexos.map $(BUILD)/lrexos.noi $(BUILD)/lrexos.ihx $@ $(VERSION)
 
+# ---- libc とアプリ（docs/abi-z80.md の 8 章、docs/architecture.md の 5.1・AD-29、docs/syscall.md の SC-30）----
+# 要件 EXE-07、BLD-02〜BLD-04、SYS-07。
+#
+# libc は、1 つの関数を 1 つのオブジェクトにして、sdar でライブラリにまとめる（AB-08）。crt0 はライブラリに入れず、
+# リンクの先頭に直接渡す。アプリは 1 つの C のファイルから作り、LRX の名前はファイルの名前とする。
+# 認める警告は、アプリの warning 323 と、計画 16.3 の例のファイルの warning 85 だけ（AB-07）。libc には付けない。
+#
+# GNU Make 3.81 は、当てはまる型の規則のうち先に書いたものを使うので、libc とアプリのコンパイルは、対象を
+# 列挙した規則（静的な型の規則）で書き、OS の規則（$(OBJ)/%.rel: %.c）と取り違えないようにする（AD-29）。
+LIBC_CFLAGS := -mz80 --opt-code-size --Werror -Ilibc/include -Iinclude
+APP_CFLAGS  := $(LIBC_CFLAGS) --disable-warning 323
+APP_LDFLAGS := $(LDFLAGS) --code-loc 0x0100 --data-loc 0
+
+LIBC_CRT0   := libc/arch/z80/crt0.s
+LIBC_ASM    := $(sort $(filter-out $(LIBC_CRT0),$(wildcard libc/arch/z80/*.s)))
+LIBC_C      := $(sort $(wildcard libc/src/*.c))
+LIBC_HDRS   := $(wildcard libc/include/*.h) $(HEADERS)
+LIBC_C_OBJS := $(LIBC_C:%.c=$(OBJ)/%.rel)
+LIBC_OBJS   := $(LIBC_ASM:%.s=$(OBJ)/%.rel) $(LIBC_C_OBJS)
+CRT0        := $(OBJ)/libc/arch/z80/crt0.rel
+LIBC        := $(BUILD)/libc/lrexos.lib
+
+# アプリ（Phase 4 で commands/*.c を足す）と、確認用のアプリ。ビルドのテストが、ほかのソースに変える
+APP_C        ?= apps/hello/hello.c
+TEST_APP_DIR ?= tests/z80/apps
+TEST_APP_C   := $(sort $(wildcard $(TEST_APP_DIR)/*.c))
+# 計画 16.3 の例を、書き換えずにコンパイルするファイル。このファイルだけに warning 85 を消す指定を足す
+EXAMPLE_C        := $(TEST_APP_DIR)/example.c
+EXAMPLE_WARNINGS := --disable-warning 85
+
+APP_OBJS      := $(APP_C:%.c=$(OBJ)/%.rel)
+TEST_APP_OBJS := $(TEST_APP_C:%.c=$(OBJ)/%.rel)
+APP_LRX       := $(foreach src,$(APP_C),$(BUILD)/bin/$(basename $(notdir $(src))).lrx)
+TEST_APP_LRX  := $(foreach src,$(TEST_APP_C),$(BUILD)/test-apps/$(basename $(notdir $(src))).lrx)
+
+$(LIBC_C_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(SDCC) $(LIBC_CFLAGS) -c $< -o $@
+
+$(APP_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(SDCC) $(APP_CFLAGS) -c $< -o $@
+
+$(TEST_APP_OBJS): $(OBJ)/%.rel: %.c $(LIBC_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(SDCC) $(APP_CFLAGS) $(if $(filter $(EXAMPLE_C),$<),$(EXAMPLE_WARNINGS)) -c $< -o $@
+
+# ライブラリは、前のものを消してから、すべてのオブジェクトで作り直す（消した関数が残らない。AD-29）
+libc: $(LIBC)
+
+$(LIBC): $(LIBC_OBJS) Makefile
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	$(SDAR) -rc $@ $(LIBC_OBJS)
+
+# アプリを 1 つ作る規則（AD-29）。$(1) = 置き場所の名前（bin・test-apps）、$(2) = アプリの名前、$(3) = オブジェクト。
+# リンクの出力（.ihx・.noi・.map・.lk）は $(OBJ)/$(1)/ に置き、$(BUILD)/$(1)/ には .lrx だけを置く。
+# リンクの前に、この 4 つと前の .lrx を消す。SDCC は、未定義の記号でリンクが失敗しても 4 つを残す（実測）ので、
+# 失敗したら、もう一度消してから、失敗で終わる（要件 BLD-03）。lrx-builder は、失敗したら .lrx を自分で消す。
+define APP_RULE
+$$(BUILD)/$(1)/$(2).lrx: $(3) $$(CRT0) $$(LIBC) tools/lrx-builder.ts
+	@mkdir -p $$(OBJ)/$(1) $$(BUILD)/$(1)
+	@rm -f $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$(OBJ)/$(1)/$(2).map $$(OBJ)/$(1)/$(2).lk $$@
+	$$(SDCC) $$(APP_LDFLAGS) -o $$(OBJ)/$(1)/$(2).ihx $$(CRT0) $(3) -L $$(BUILD)/libc -l lrexos.lib \
+	  || { rm -f $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$(OBJ)/$(1)/$(2).map $$(OBJ)/$(1)/$(2).lk; exit 1; }
+	$$(NODE) tools/lrx-builder.ts $$(OBJ)/$(1)/$(2).ihx $$(OBJ)/$(1)/$(2).noi $$@
+endef
+$(foreach src,$(APP_C),$(eval $(call APP_RULE,bin,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/%.rel))))
+$(foreach src,$(TEST_APP_C),$(eval $(call APP_RULE,test-apps,$(basename $(notdir $(src))),$(src:%.c=$(OBJ)/%.rel))))
+
+apps: $(APP_LRX)
+
+test-apps: $(TEST_APP_LRX)
+
 # ---- 検査（要件 BLD-04、BLD-05、BSP-05）----
 check: check-size check-common check-warnings
 	@echo "check: OK"
@@ -133,20 +211,34 @@ check-size: $(BUILD)/size.txt
 # 共通の部分（docs/architecture.md の 1.2、AD-01）: SDCC の拡張を使わない。include するのは、
 # <stdint.h>・<stddef.h>・<lrexos/*.h> と、共通の部分の自分たちのヘッダだけ（boards/ と arch/ を見ない）。
 # 検査は tools/check-source.ts が行う（注釈と行の継続を見分ける。検査が動かなければ、合格にしない）。
+# libc の C のソース（libc/src・libc/include）も、同じ検査に、libc の 4 つのヘッダを足して通す（docs/syscall.md の SC-30）。
 COMMON_DIRS := $(wildcard kernel fs shell include)
+LIBC_DIRS   := $(wildcard libc/src libc/include)
 
 check-common:
 	@$(NODE) tools/check-source.ts common $(COMMON_DIRS)
+	@$(NODE) tools/check-source.ts libc $(LIBC_DIRS)
 	@echo "check-common: OK"
 
-# 警告（docs/abi-z80.md の 8.2）: OS は --Werror で、警告を消す指定を 1 つも持たない。
-OS_DIRS := $(wildcard arch boards kernel fs shell include)
+# 警告（docs/abi-z80.md の 8.2）: OS と libc は --Werror で、警告を消す指定を 1 つも持たない。アプリは --Werror で、
+# 消すのは warning 323 だけ。warning 85 を消すのは、計画 16.3 の例のファイル（EXAMPLE_C）の 1 つだけ。
+# ソースの #pragma と _Pragma は、OS・libc・アプリ・確認用のアプリのどれにも置かない。
+OS_DIRS  := $(wildcard arch boards kernel fs shell include)
+APP_DIRS := $(wildcard libc apps commands $(TEST_APP_DIR))
 
 check-warnings:
 	@case " $(CFLAGS) " in *" --Werror "*) ;; *) echo "check: OS の CFLAGS に --Werror がありません" >&2; exit 1;; esac
 	@case " $(CFLAGS) $(LDFLAGS) " in *disable-warning*) \
 	  echo "check: OS のビルドに --disable-warning があります（docs/abi-z80.md の 8.2 の表に無い）" >&2; exit 1;; esac
-	@$(NODE) tools/check-source.ts pragma $(OS_DIRS)
+	@case " $(LIBC_CFLAGS) " in *" --Werror "*) ;; *) echo "check: libc の LIBC_CFLAGS に --Werror がありません" >&2; exit 1;; esac
+	@case " $(LIBC_CFLAGS) " in *disable-warning*) \
+	  echo "check: libc のビルドに --disable-warning があります（docs/abi-z80.md の 8.2 の表に無い）" >&2; exit 1;; esac
+	@case " $(APP_CFLAGS) " in *" --Werror "*) ;; *) echo "check: アプリの APP_CFLAGS に --Werror がありません" >&2; exit 1;; esac
+	@case "$(words $(filter --disable-warning%,$(APP_CFLAGS) $(APP_LDFLAGS))) $(APP_CFLAGS) " in "1 "*" --disable-warning 323 "*) ;; *) \
+	  echo "check: アプリのビルドの --disable-warning が、323 の 1 つだけではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
+	@case "$(words $(EXAMPLE_C)) $(EXAMPLE_WARNINGS)" in "1 --disable-warning 85") ;; *) \
+	  echo "check: warning 85 を消す指定が、計画 16.3 の例のファイル 1 つだけのものではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
+	@$(NODE) tools/check-source.ts pragma $(OS_DIRS) $(APP_DIRS)
 	@echo "check-warnings: OK"
 
 # ---- ホストの C のテスト（docs/architecture.md の 6.1。要件 BSP-05、TST-01）----
@@ -163,7 +255,7 @@ HOST_SRC_fs    := fs/path.c kernel/fd.c kernel/device.c kernel/tty.c kernel/klib
 HOST_SRC_syscall := kernel/syscall.c $(HOST_SRC_fs)
 HOST_SRC_program := kernel/program.c $(HOST_SRC_fs)
 HOST_NAMES     := tty error parse shell bios fs syscall program
-HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%)
+HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%) $(BUILD)/host/test_libc
 
 define HOST_TEST_RULE
 $$(BUILD)/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) $$(HEADERS) $$(HOST_HDRS) Makefile
@@ -171,6 +263,19 @@ $$(BUILD)/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))
 	$$(HOSTCC) $$(HOST_CFLAGS) -o $$@ tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))
 endef
 $(foreach name,$(HOST_NAMES),$(eval $(call HOST_TEST_RULE,$(name))))
+
+# libc（docs/syscall.md の SC-30）: libc の C のソースは、ホストの C ライブラリと重ならない名前に変えて
+# （tests/host/libc_names.h を -include で先に読む）、1 つずつコンパイルする。テストは、lrx_syscall を自分で持ち、
+# エラーの文をカーネルと比べるために kernel/error.c をリンクする（テスト用の BIOS は使わない）。
+HOST_LIBC_OBJS := $(LIBC_C:%.c=$(BUILD)/host/%.o)
+
+$(HOST_LIBC_OBJS): $(BUILD)/host/%.o: %.c $(LIBC_HDRS) tests/host/libc_names.h Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOST_CFLAGS) -Ilibc/include -include tests/host/libc_names.h -c $< -o $@
+
+$(BUILD)/host/test_libc: tests/host/test_libc.c kernel/error.c $(HOST_LIBC_OBJS) $(HEADERS) $(HOST_HDRS) $(LIBC_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOST_CFLAGS) -o $@ tests/host/test_libc.c kernel/error.c $(HOST_LIBC_OBJS)
 
 test-host: $(HOST_TESTS)
 	@for t in $(HOST_TESTS); do "$$t" || exit 1; done

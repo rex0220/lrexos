@@ -1,0 +1,451 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * libc の C の関数のテスト（docs/syscall.md の 7 章、SC-10、SC-21、SC-30。要件 SYS-07、ERR-03）。
+ *
+ * libc のソースは、名前を libc_<名前> に変えてコンパイルしてある（tests/host/libc_names.h）。lrx_syscall は、この
+ * ファイルのテスト用の関数に差し替える: 渡された引数のブロックを記録し、決めておいた結果を順に返す。
+ *
+ * ホストのポインタは 16 ビットより長いので、ブロックの番地（a0〜a2）は、ポインタの下位 16 ビットと比べる。
+ * 書いたバイトの中身（": " や改行）は、Z80 の実行テスト（tests/z80/abi.test.ts・commands.test.ts）が確かめる。
+ */
+#include "test.h"
+
+#include <setjmp.h>
+#include <stdint.h>
+
+#include "libc_names.h"
+#include "../../libc/include/lrexos.h"
+#include "../../libc/include/stdio.h"
+#include "../../libc/include/stdlib.h"
+#include "../../libc/include/string.h"
+#include "libc_names_end.h"
+
+#include <lrexos/errtext.h>
+
+#include "../../kernel/kernel.h"
+
+/* ---- lrx_syscall の差し替え ---- */
+
+#define MAX_CALLS 16
+
+static lrx_sysargs_t calls[MAX_CALLS];
+static int           call_count;
+static int           replies[MAX_CALLS]; /* 順に返す結果。足りなければ、長さ（a2）を返す */
+static int           reply_count;
+static jmp_buf       exit_jump;
+static int           exit_armed;
+
+static void reset(void)
+{
+    call_count  = 0;
+    reply_count = 0;
+    exit_armed  = 0;
+    memset(calls, 0, sizeof calls);
+}
+
+/* 次からの結果を決める（並べた順に返す） */
+static void reply(int value)
+{
+    if (reply_count < MAX_CALLS) {
+        replies[reply_count++] = value;
+    }
+}
+
+int lrx_syscall(const lrx_sysargs_t *args)
+{
+    int index = call_count;
+    if (call_count < MAX_CALLS) {
+        calls[call_count] = *args;
+    }
+    call_count++;
+    if (args->number == LRX_SYS_EXIT && exit_armed) {
+        longjmp(exit_jump, 1);
+    }
+    if (index < reply_count) {
+        return replies[index];
+    }
+    return (int)args->a2;
+}
+
+/* ポインタの下位 16 ビット（ブロックに入る値） */
+static uint16_t low16(const void *pointer)
+{
+    return (uint16_t)(uintptr_t)pointer;
+}
+
+static int block_is(int index, int number, unsigned a0, unsigned a1, unsigned a2)
+{
+    const lrx_sysargs_t *b = &calls[index];
+    return b->number == number && b->a0 == a0 && b->a1 == a1 && b->a2 == a2;
+}
+
+/* ---- システムコールの包み（7.2。SC-10）---- */
+
+TEST(wrappers_build_the_block_and_return_the_result_as_is)
+{
+    static char         buf[8];
+    static lrx_stat_t   st;
+    static lrx_dirent_t ent;
+    static lrx_utsname_t name;
+    const char         *path = "/home/a";
+
+    reset();
+    reply(3);
+    reply(-ENOENT);
+    reply(0);
+    reply(-EBADF);
+    reply(5);
+    reply(-EFAULT);
+    reply(0);
+    reply(-EEXIST);
+    reply(4);
+    reply(1);
+    reply(-EBADF);
+    reply(0);
+    CHECK_INT(libc_open(path, O_READ | O_CREATE), 3);
+    CHECK_INT(libc_close(7), -ENOENT);
+    CHECK_INT(libc_read(3, buf, 40000u), 0);
+    CHECK_INT(libc_write(1, buf, 0), -EBADF);
+    CHECK_INT(libc_stat(path, &st), 5);
+    CHECK_INT(libc_unlink(path), -EFAULT);
+    CHECK_INT(libc_mkdir(path), 0);
+    CHECK_INT(libc_opendir(path), -EEXIST);
+    CHECK_INT(libc_readdir(4, &ent), 4);
+    CHECK_INT(libc_closedir(4), 1);
+    CHECK_INT(libc_uname(&name), -EBADF);
+    CHECK_INT(libc_write(2, buf, 8), 0);
+    CHECK_INT(call_count, 12);
+    CHECK(block_is(0, LRX_SYS_OPEN, low16(path), O_READ | O_CREATE, 0));
+    CHECK(block_is(1, LRX_SYS_CLOSE, 7, 0, 0));
+    CHECK(block_is(2, LRX_SYS_READ, 3, low16(buf), 40000u));
+    CHECK(block_is(3, LRX_SYS_WRITE, 1, low16(buf), 0));
+    CHECK(block_is(4, LRX_SYS_STAT, low16(path), low16(&st), 0));
+    CHECK(block_is(5, LRX_SYS_UNLINK, low16(path), 0, 0));
+    CHECK(block_is(6, LRX_SYS_MKDIR, low16(path), 0, 0));
+    CHECK(block_is(7, LRX_SYS_OPENDIR, low16(path), 0, 0));
+    CHECK(block_is(8, LRX_SYS_READDIR, 4, low16(&ent), 0));
+    CHECK(block_is(9, LRX_SYS_CLOSEDIR, 4, 0, 0));
+    CHECK(block_is(10, LRX_SYS_UNAME, low16(&name), 0, 0));
+    CHECK(block_is(11, LRX_SYS_WRITE, 2, low16(buf), 8));
+}
+
+TEST(wrappers_pass_negative_and_large_values_as_16_bits)
+{
+    reset();
+    CHECK_INT(libc_close(-1), 0);
+    CHECK_INT(libc_open("x", 0x1FF), 0);
+    CHECK(block_is(0, LRX_SYS_CLOSE, 0xFFFF, 0, 0));
+    CHECK_INT(calls[1].a1, 0x1FF);
+}
+
+TEST(exit_passes_the_status)
+{
+    reset();
+    exit_armed = 1;
+    if (setjmp(exit_jump) == 0) {
+        libc_exit(300);
+        CHECK(0); /* ここには来ない */
+    }
+    CHECK_INT(call_count, 1);
+    CHECK(block_is(0, LRX_SYS_EXIT, 300, 0, 0));
+    reset();
+    exit_armed = 1;
+    if (setjmp(exit_jump) == 0) {
+        libc_exit(-1);
+    }
+    CHECK(block_is(0, LRX_SYS_EXIT, 0xFFFF, 0, 0));
+}
+
+/* ---- lrx_write_all（SC-21）---- */
+
+TEST(write_all_with_length_0_does_not_call_write)
+{
+    reset();
+    CHECK_INT(lrx_write_all(1, "abc", 0), 0);
+    CHECK_INT(call_count, 0);
+}
+
+TEST(write_all_writes_the_rest_after_short_writes)
+{
+    static const char text[] = "abcdefgh";
+    reset();
+    reply(3);
+    reply(4);
+    reply(1);
+    CHECK_INT(lrx_write_all(5, text, 8), 0);
+    CHECK_INT(call_count, 3);
+    CHECK(block_is(0, LRX_SYS_WRITE, 5, low16(text), 8));
+    CHECK(block_is(1, LRX_SYS_WRITE, 5, low16(text + 3), 5));
+    CHECK(block_is(2, LRX_SYS_WRITE, 5, low16(text + 7), 1));
+}
+
+TEST(write_all_returns_the_error_of_write_as_is)
+{
+    static const char text[] = "abcdefgh";
+    reset();
+    reply(2);
+    reply(-ENOSPC);
+    reply(6);
+    CHECK_INT(lrx_write_all(1, text, 8), -ENOSPC);
+    CHECK_INT(call_count, 2);
+    CHECK(block_is(1, LRX_SYS_WRITE, 1, low16(text + 2), 6));
+    reset();
+    reply(-EINVAL);
+    CHECK_INT(lrx_write_all(1, text, 1), -EINVAL);
+    CHECK_INT(call_count, 1);
+}
+
+TEST(write_all_passes_at_most_32767_bytes_to_one_write)
+{
+    static char big[40000];
+    reset();
+    CHECK_INT(lrx_write_all(1, big, 32767), 0);
+    CHECK_INT(call_count, 1);
+    CHECK(block_is(0, LRX_SYS_WRITE, 1, low16(big), 32767));
+    reset();
+    CHECK_INT(lrx_write_all(1, big, 32768), 0);
+    CHECK_INT(call_count, 2);
+    CHECK(block_is(0, LRX_SYS_WRITE, 1, low16(big), 32767));
+    CHECK(block_is(1, LRX_SYS_WRITE, 1, low16(big + 32767), 1));
+    reset();
+    reply(32767);
+    reply(100);
+    CHECK_INT(lrx_write_all(1, big, 40000), 0);
+    CHECK_INT(call_count, 3);
+    CHECK(block_is(1, LRX_SYS_WRITE, 1, low16(big + 32767), 7233));
+    CHECK(block_is(2, LRX_SYS_WRITE, 1, low16(big + 32867), 7133));
+}
+
+/* ---- エラーの文（5 章。SC-15。AD-08）---- */
+
+TEST(strerror_has_the_text_of_every_error)
+{
+#define CHECK_TEXT(name, text)                                \
+    CHECK(strcmp(lrx_strerror(-(name)), text) == 0);          \
+    CHECK(strcmp(lrx_strerror(name), text) == 0);
+    LREXOS_ERRTEXT_LIST(CHECK_TEXT)
+#undef CHECK_TEXT
+    CHECK(strcmp(lrx_strerror(0), LREXOS_ERRTEXT_UNKNOWN) == 0);
+    CHECK(strcmp(lrx_strerror(1), "Unknown error") == 0);
+    CHECK(strcmp(lrx_strerror(-1), "Unknown error") == 0);
+    CHECK(strcmp(lrx_strerror(-32768), "Unknown error") == 0);
+    CHECK(strcmp(lrx_strerror(32767), "Unknown error") == 0);
+    CHECK(strcmp(lrx_strerror(2 + 256), "Unknown error") == 0); /* 下位 8 ビットだけで比べない */
+}
+
+TEST(strerror_is_the_same_as_the_kernel)
+{
+    int error;
+    for (error = -300; error <= 300; error++) {
+        CHECK(strcmp(lrx_strerror(error), k_strerror((int16_t)error)) == 0);
+    }
+}
+
+/* ---- lrx_perror（7.2）---- */
+
+TEST(perror_writes_four_parts_to_fd_2)
+{
+    const char *name = "cmd";
+    const char *text = lrx_strerror(-ENOENT);
+    reset();
+    lrx_perror(name, -ENOENT);
+    CHECK_INT(call_count, 4);
+    CHECK(block_is(0, LRX_SYS_WRITE, 2, low16(name), 3));
+    CHECK_INT(calls[1].a0, 2);
+    CHECK_INT(calls[1].a2, 2); /* ": " */
+    CHECK(block_is(2, LRX_SYS_WRITE, 2, low16(text), (unsigned)strlen(text)));
+    CHECK_INT(calls[3].a0, 2);
+    CHECK_INT(calls[3].a2, 1); /* 改行 */
+}
+
+TEST(perror_stops_at_the_first_failed_part)
+{
+    int failing;
+    for (failing = 0; failing < 4; failing++) {
+        reset();
+        reply(3); /* "cmd" */
+        reply(2); /* ": " */
+        reply((int)strlen(lrx_strerror(-EIO)));
+        reply(1); /* 改行 */
+        replies[failing] = -EIO;
+        lrx_perror("cmd", -EIO);
+        CHECK_INT(call_count, failing + 1);
+    }
+    /* 名前が空なら、名前の write は呼ばない（lrx_write_all の長さ 0）。残りの 3 つを書く */
+    reset();
+    lrx_perror("", -EIO);
+    CHECK_INT(call_count, 3);
+}
+
+/* ---- <stdio.h>（7.3）---- */
+
+TEST(putchar_writes_one_byte_and_returns_it)
+{
+    reset();
+    CHECK_INT(libc_putchar(0x141), 0x41);
+    CHECK_INT(call_count, 1);
+    CHECK_INT(calls[0].number, LRX_SYS_WRITE);
+    CHECK_INT(calls[0].a0, 1);
+    CHECK_INT(calls[0].a2, 1);
+    CHECK_INT(libc_putchar(0xFF), 0xFF);
+    CHECK_INT(libc_putchar(-1), 0xFF);
+    reset();
+    reply(0);
+    reply(-EIO);
+    CHECK_INT(libc_putchar('a'), EOF);
+    CHECK_INT(libc_putchar('a'), EOF);
+}
+
+TEST(puts_writes_the_text_and_a_newline)
+{
+    const char *text = "abc";
+    reset();
+    CHECK_INT(libc_puts(text), 0);
+    CHECK_INT(call_count, 2);
+    CHECK(block_is(0, LRX_SYS_WRITE, 1, low16(text), 3));
+    CHECK_INT(calls[1].a0, 1);
+    CHECK_INT(calls[1].a2, 1);
+    reset();
+    CHECK_INT(libc_puts(""), 0);
+    CHECK_INT(call_count, 2);
+    CHECK_INT(calls[0].a2, 0);
+}
+
+TEST(puts_fails_on_a_short_write_or_an_error)
+{
+    reset();
+    reply(2);
+    CHECK_INT(libc_puts("abc"), EOF);
+    CHECK_INT(call_count, 1); /* 残りも改行も書かない */
+    reset();
+    reply(-ENOSPC);
+    CHECK_INT(libc_puts("abc"), EOF);
+    CHECK_INT(call_count, 1);
+    reset();
+    reply(3);
+    reply(0);
+    CHECK_INT(libc_puts("abc"), EOF);
+    reset();
+    reply(3);
+    reply(-EIO);
+    CHECK_INT(libc_puts("abc"), EOF);
+    CHECK_INT(call_count, 2);
+}
+
+/* ---- <string.h>（7.3。標準の C と同じ）---- */
+
+TEST(strlen_counts_to_the_nul)
+{
+    CHECK_INT(libc_strlen(""), 0);
+    CHECK_INT(libc_strlen("a"), 1);
+    CHECK_INT(libc_strlen("abc\0def"), 3);
+    CHECK_INT(libc_strlen("\xFF\x80"), 2);
+}
+
+TEST(strcmp_compares_bytes_as_unsigned)
+{
+    CHECK_INT(libc_strcmp("", ""), 0);
+    CHECK_INT(libc_strcmp("abc", "abc"), 0);
+    CHECK(libc_strcmp("abc", "abd") < 0);
+    CHECK(libc_strcmp("abd", "abc") > 0);
+    CHECK(libc_strcmp("ab", "abc") < 0);
+    CHECK(libc_strcmp("abc", "ab") > 0);
+    CHECK(libc_strcmp("\x80", "\x7F") > 0);
+    CHECK(libc_strcmp("a", "\xFF") < 0);
+    CHECK_INT(libc_strcmp("a\xFF", "a\x01"), 0xFF - 0x01);
+}
+
+TEST(strncmp_stops_after_n_bytes)
+{
+    CHECK_INT(libc_strncmp("abc", "abd", 0), 0);
+    CHECK_INT(libc_strncmp("abc", "abd", 2), 0);
+    CHECK(libc_strncmp("abc", "abd", 3) < 0);
+    CHECK_INT(libc_strncmp("abc", "abc", 10), 0);
+    CHECK(libc_strncmp("ab", "abc", 3) < 0);
+    CHECK(libc_strncmp("abc", "ab", 3) > 0);
+    CHECK(libc_strncmp("\x80", "\x7F", 1) > 0);
+    CHECK_INT(libc_strncmp("a\0x", "a\0y", 3), 0); /* NUL の後は比べない */
+}
+
+TEST(strcpy_copies_the_nul_and_returns_dst)
+{
+    char buf[8];
+    memset(buf, 'z', sizeof buf);
+    CHECK(libc_strcpy(buf, "abc") == buf);
+    CHECK_BYTES(buf, 5, "abc\0z");
+    CHECK(libc_strcpy(buf, "") == buf);
+    CHECK_BYTES(buf, 2, "\0b");
+}
+
+TEST(strchr_finds_the_first_byte_or_the_nul)
+{
+    const char *text = "abcabc";
+    CHECK(libc_strchr(text, 'b') == text + 1);
+    CHECK(libc_strchr(text, 'a') == text);
+    CHECK(libc_strchr(text, 'x') == NULL);
+    CHECK(libc_strchr(text, '\0') == text + 6);
+    CHECK(libc_strchr(text, 0x163) == text + 2); /* char にした値（'c'）を探す */
+    CHECK(libc_strchr("a\xFF", 0xFF) != NULL);
+    CHECK(libc_strchr("", 'a') == NULL);
+}
+
+TEST(memcpy_copies_n_bytes_and_returns_dst)
+{
+    unsigned char buf[6] = {1, 2, 3, 4, 5, 6};
+    CHECK(libc_memcpy(buf, "xyz", 2) == buf);
+    CHECK_BYTES(buf, 6, "xy\x03\x04\x05\x06");
+    CHECK(libc_memcpy(buf, "q", 0) == buf);
+    CHECK_BYTES(buf, 1, "x");
+    CHECK(libc_memcpy(buf + 1, "a\0b", 3) == buf + 1);
+    CHECK_BYTES(buf, 5, "xa\0b\x05");
+}
+
+TEST(memset_fills_with_the_byte_and_returns_s)
+{
+    unsigned char buf[6] = {1, 2, 3, 4, 5, 6};
+    CHECK(libc_memset(buf + 1, 0x1AB, 3) == buf + 1);
+    CHECK_BYTES(buf, 6, "\x01\xAB\xAB\xAB\x05\x06");
+    CHECK(libc_memset(buf, 0, 0) == buf);
+    CHECK_BYTES(buf, 1, "\x01");
+    libc_memset(buf, -1, 1);
+    CHECK_BYTES(buf, 2, "\xFF\xAB");
+}
+
+TEST(memcmp_compares_bytes_as_unsigned)
+{
+    CHECK_INT(libc_memcmp("abc", "abd", 0), 0);
+    CHECK_INT(libc_memcmp("abc", "abd", 2), 0);
+    CHECK(libc_memcmp("abc", "abd", 3) < 0);
+    CHECK(libc_memcmp("abd", "abc", 3) > 0);
+    CHECK_INT(libc_memcmp("a\0b", "a\0b", 3), 0); /* NUL で止まらない */
+    CHECK(libc_memcmp("a\0c", "a\0b", 3) > 0);
+    CHECK(libc_memcmp("\x80", "\x7F", 1) > 0);
+    CHECK_INT(libc_memcmp("\xFF", "\x01", 1), 0xFE);
+}
+
+int main(void)
+{
+    RUN(wrappers_build_the_block_and_return_the_result_as_is);
+    RUN(wrappers_pass_negative_and_large_values_as_16_bits);
+    RUN(exit_passes_the_status);
+    RUN(write_all_with_length_0_does_not_call_write);
+    RUN(write_all_writes_the_rest_after_short_writes);
+    RUN(write_all_returns_the_error_of_write_as_is);
+    RUN(write_all_passes_at_most_32767_bytes_to_one_write);
+    RUN(strerror_has_the_text_of_every_error);
+    RUN(strerror_is_the_same_as_the_kernel);
+    RUN(perror_writes_four_parts_to_fd_2);
+    RUN(perror_stops_at_the_first_failed_part);
+    RUN(putchar_writes_one_byte_and_returns_it);
+    RUN(puts_writes_the_text_and_a_newline);
+    RUN(puts_fails_on_a_short_write_or_an_error);
+    RUN(strlen_counts_to_the_nul);
+    RUN(strcmp_compares_bytes_as_unsigned);
+    RUN(strncmp_stops_after_n_bytes);
+    RUN(strcpy_copies_the_nul_and_returns_dst);
+    RUN(strchr_finds_the_first_byte_or_the_nul);
+    RUN(memcpy_copies_n_bytes_and_returns_dst);
+    RUN(memset_fills_with_the_byte_and_returns_s);
+    RUN(memcmp_compares_bytes_as_unsigned);
+    return test_finish("test_libc");
+}

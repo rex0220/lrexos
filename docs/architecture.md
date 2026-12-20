@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.38（Phase 3 Step 2: ローダー、コマンドの探し方、後始末）　2026-12-20
+版 0.39（Phase 3 Step 3: libc とアプリのビルド、確認用のアプリ）　2026-12-20
 
 ## 0. この文書について
 
@@ -57,6 +57,7 @@
     - `\`: 前処理は、include の行の `"…"` の中では、エスケープと読まない（上の例）。
     - ASCII の外の文字: 見えない文字や、空白に見える文字を、名前に入れさせない。
   - 検査するディレクトリが無い、C のソースが 1 つも無い、ファイルが読めないときは、合格にせず、終了コード 2 で終わる（検査が動かなかったことを、合格と区別する）。違反は 1、合格は 0。
+  - libc の C のソース（`libc/src`・`libc/include`）も、`check-common` が同じ検査で調べる（`tools/check-source.ts` の `libc` の形。`syscall.md` SC-30）。違いは 2 つで、認める include に libc の 4 つのヘッダ（`<lrexos.h>`・`<stdio.h>`・`<string.h>`・`<stdlib.h>`。`-Ilibc/include` で見つかる）を足すことと、`"…"` の先が、共通の部分ではなく libc の中にあることを求めること。
   - この検査は、うっかり持ち込むのを見つけるためのもので、マクロで語を組み立てるような、わざとの回り道までは追わない。共通の部分は、ホストの C コンパイラ（`-pedantic`、警告は誤り）でも組み立てるので、SDCC の拡張は、そこでも誤りになる（6.1）。
 - シェルはカーネルの内部の API（`k_open`・`k_read`・`program_run` など）を直接呼ぶ。RST 08h を通るのは外部プログラムだけ。（要件 SH-01、D6）
 - ホスト側（TypeScript）は、アプリの実行・コマンドの解析・システムコール・FD を代行しない。HostFS はファイルとディレクトリの単位のサービスだけを受け持つ。（要件 GEN-05）
@@ -85,13 +86,14 @@
 | | `shell.c` | 入力の繰り返し、プロンプト、コマンドの探し方、エラーの文の出し方（AD-26）、リダイレクトの付け外し、パイプの段の実行（AD-23） |
 | | `builtins.c` | `help`・`cd`・`pwd`・`echo`・`reboot`（Phase 2 から 5 本。Phase 1 は `help`・`echo`・`reboot`）。出力は FD 1（AD-26） |
 | `include/lrexos/` | 共通のヘッダ | エラー番号、システムコールの番号と引数のブロック、LRX のヘッダ、`stat` と `readdir` の構造体、BIOS の API、版 |
-| `libc/` | 最小 libc | `crt0`（`libc/arch/z80/`）、システムコールの包み、`string.h`・`stdio.h` の一部、エラーの文 |
+| `libc/` | 最小 libc | `crt0`・`lrx_syscall`・SDCC の補助関数（`libc/arch/z80/`）、システムコールの包み、`string.h`・`stdio.h`・`stdlib.h` の一部、エラーの文（`syscall.md` 7 章、SC-30） |
 | `commands/` | 外部コマンド | `ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` |
 | `apps/hello/` | `hello` | あいさつと引数の表示、アプリのひな形 |
 | `rootfs/` | 初期 FS のもと | `/home/readme.txt` など（`/bin` はビルドで入れる） |
 | `tools/` | 道具 | LRX の生成、FS イメージの生成、大きさの検査、マニフェストの生成 |
 | `tests/host/` | ホストの C テスト | 共通の部分をホストの C コンパイラでテストする |
 | `tests/z80/` | Z80 の実行テスト | Z80-Lens の core で OS とアプリを動かす（Vitest） |
+| `tests/z80/apps/` | 確認用のアプリ | ABI・libc・補助関数を Z80 で確かめる C のアプリと、計画 16.3 の例（`make test-apps`。6.1） |
 
 - **AD-15** カーネルとシェルの内部の宣言は、内部のヘッダ（`kernel/kernel.h`・`shell/shell.h`）に置き、相対パスで include する（例: `#include "../kernel/kernel.h"`）。
   - `include/lrexos/` には、libc・アプリ・道具・BIOS と共有する約束だけを置く。内部の関数（`tty_*`・`k_*`）を、アプリから見える場所に出さない。
@@ -110,7 +112,7 @@ lrexos/
 ├── commands/  apps/hello/
 ├── rootfs/              # 初期 FS のもと
 ├── tools/               # TypeScript（Node 24 でそのまま動かす。AD-11）
-├── tests/host/  tests/z80/
+├── tests/host/  tests/z80/  tests/z80/apps/
 ├── docs/
 ├── Makefile  VERSION  z80-lens.ref
 ├── package.json  tsconfig.json  vitest.config.ts
@@ -593,13 +595,15 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 
 | 目標 | 作るもの |
 |---|---|
-| `make`（`all`） | 下のすべて |
+| `make`（`all`） | `kernel` と `apps`（`rootfs`・`dist` は、作る Phase から足す） |
 | `make kernel` | `build/lrexos.ihx`・`.noi`・`.map`、`build/size.txt` |
-| `make apps` | `build/bin/*.lrx`（外部コマンド 11 本。`hello` を含む） |
+| `make libc` | `build/libc/lrexos.lib`（libc のライブラリ。`abi-z80.md` AB-08） |
+| `make apps` | `build/bin/*.lrx`（外部コマンド 11 本。`hello` を含む。Phase 3 Step 3 は `hello` だけ） |
+| `make test-apps` | `build/test-apps/*.lrx`（`tests/z80/apps/` の確認用のアプリ。`all` には含めない。`npm test` の前に作る） |
 | `make rootfs` | `build/rootfs.json`（初期 FS。`rootfs/` ＋ `build/bin/`） |
 | `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・マニフェスト） |
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行 |
-| `make check` | 大きさの検査（`check-size`。2.3）、共通の部分の検査（`check-common`。AD-01）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）。3 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
+| `make check` | 大きさの検査（`check-size`。2.3）、共通の部分と libc の C の検査（`check-common`。AD-01・`syscall.md` SC-30）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）。3 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
 | `make link` | `external/z80-lens`（Z80-Lens の作業コピーへのリンク。AD-17） |
 | `make clean` | `obj/`・`build/` と、作ったヘッダ（`include/lrexos/version.h`）を消す |
 
@@ -620,7 +624,15 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 - `check-warnings` は、OS の `CFLAGS` に `--Werror` があること、OS のビルドの指定に `--disable-warning` が無いこと（この 2 つは Makefile が見る）、OS の C のソースに `#pragma` の指令と `_Pragma` が無いこと（`tools/check-source.ts` が見る。読み方は 1.2 と同じ）を確かめる。
   - あわせて、OS の C のソースの include（`#include`・`#include_next`・`#import`）の名前が、`<….h>` か `"….h"` の形であることを確かめる。ほかの名前のファイル（`"table.inc"` など）や、マクロで書いた名前は、失敗にする。検査が調べるのは `.c` と `.h` だけで、ほかのファイルに `#pragma` を置いて取り込む形を、見つけられないためである。どのヘッダを使ってよいかは、ここでは見ない（共通の部分は `check-common` が見る）。
 - 途中の成果物（`.rel`・`.lst`・`.sym`・`.asm` と、リンカーの出力）は `obj/` に、使う成果物は `build/` に置く。2 つの置き場所は、`make OBJ=… BUILD=…` で変えられる（ビルドのテストが、本物の成果物を壊さずに、失敗するビルドを起こすのに使う）。
-- 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`）。
+- 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`。Phase 3 Step 3: `libc`・`apps`・`test-apps` を足す）。
+- **AD-29** アプリ（外部コマンドと確認用のアプリ）のビルドは、次のとおりとする。
+  - 1 つのアプリは 1 つの C のファイルから作り、LRX の名前はファイルの名前とする（`apps/hello/hello.c` → `build/bin/hello.lrx`）。コンパイルの設定は `abi-z80.md` 8.1・8.2 のとおり（`-Ilibc/include -Iinclude`、アプリだけ `--disable-warning 323`）。
+  - 1 つの規則が、リンク（crt0 を先頭に、`-L build/libc -l lrexos.lib`）と `lrx-builder` を続けて行う。リンクの出力（`.ihx`・`.noi`・`.map`・`.lk`）は `obj/bin/<名前>.*`（確認用のアプリは `obj/test-apps/`）に置き、`build/bin/` には `.lrx` だけを置く。
+  - リンクの前に、この 4 つと前のビルドの `.lrx` を消す。リンクが失敗したら、もう一度 4 つを消して、失敗で終わる。`lrx-builder` が失敗したときは、道具が `.lrx` を消す（`executable-format.md` 6.3）。
+  - libc のライブラリは、作るたびに、前のライブラリを消してから、すべてのオブジェクトで作り直す（ソースから消した関数が、古いライブラリに残らない）。
+  - テストは、アプリの記号（補助関数の番地、確認用のアプリの変数）を `obj/` の `.noi` から読む。
+  - 理由: `build/bin/` の全体が、初期 FS の `/bin` になる（Step 4 の `fs-image`）ので、`.lrx` のほかを置かない。リンクと `lrx-builder` を 1 つの規則にするのは、OS の AD-22 と同じく、時刻の細かさが 1 秒の make でも、リンクしたものを必ず LRX にするためである。
+  - GNU Make 3.81（手元）は、当てはまる型の規則のうち、先に書いたものを使う。libc・アプリ・確認用のアプリのコンパイルは、対象を列挙した規則（静的な型の規則）で書き、OS の型の規則（`$(OBJ)/%.rel: %.c`）と取り違えないようにする。
 - 警告は `--Werror` で誤りにする。認める警告は、`abi-z80.md` 8.2 の表のものだけとする（`main(int argc, char **argv)` の warning 323 を、アプリのコンパイルにだけ。計画 16.3 の例の warning 85 を、そのテスト用のファイルにだけ。要件 BLD-04、AB-07）。
 
 ### 5.2 道具
@@ -676,13 +688,18 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
     - 終了の値、エラー番号、引数の上限（シェルからは起きない）は、`program_run` を `LrexMachine.call` で直接呼んで確かめる。パスと引数の文字列は、イメージと重ならないアプリの領域に置く。戻り先の `0x0100` はブレークポイントなので、入口は `0x0102` にする。
     - 順 1 と順 4 の間のファイルの差し替え（`executable-format.md` EF-11）は、`k_open` の入口にブレークポイントを置いて CPU を止め、HostFS のホスト側の入口（`writeFile`）でファイルを置き換えてから続ける。
     - HostFS が誤りを返す場合（CLOSE の失敗など）は、本物の HostFS では起こせないので、ホストのテスト（テスト用の BIOS の仕掛け。`tests/host/test_program.c`）が確かめる。
+  - **libc・crt0・補助関数**（Phase 3 Step 3）: `tests/z80/apps/` の C のアプリを、`make test-apps` で本物の crt0 と libc にリンクして、HostFS の `/bin` に置き、シェルの行で動かす。
+    - 確認用のアプリは、確かめた値を変数に置き、テストは、アプリが終わった後のアプリの領域を、`.noi` の記号の番地で読む（アプリの領域の中身は、終わった後も残る。`abi-z80.md` 4.2）。
+    - 補助関数は、アプリの C の式で計算させた結果を確かめるほかに、アプリが終わった後に、`.noi` の番地の補助関数を `LrexMachine.call` で直接呼んで、値の表（0・1・境界・負の数・符号の混じった組み合わせ）と、0 で割る場合（戻ることだけ）を確かめる。結果は、テストが C の決まり（`int` に広げて計算し、0 の方へ切り捨てる）で計算した値と比べる。
+    - 計画 16.3 の例は、書き換えずにファイルに置き、warning 85 を消してビルドする（`abi-z80.md` AB-07）。
+    - libc の C の関数は、ホストのテスト（`tests/host/test_libc.c`）でも確かめる（名前を変えてコンパイルし、`lrx_syscall` を差し替える。`syscall.md` SC-30）。
 - ホストのテストでシステムコールを確かめるときは、テスト用の BIOS が、`program_start`・`program_exit` の代わりを持つ（`bios.md` 8 章）。`program_start` は、テストが決めた C の関数（アプリの代わり。引数のブロックを `app_area` に置いて `syscall_dispatch` を呼ぶ）を呼び、`program_exit` は `longjmp` で `program_start` へ戻る。
-- ビルドのテスト（`tests/tools/build.test.ts`）は、本物の Makefile を、実行のたびに新しく作る置き場所（`build/test-*` の下）で動かす。本物の `obj/`・`build/` の成果物は作り直さない（`make check` の全体のテストも、専用の置き場所で動かす）。1 つのテストは、前のテストの成果物に頼らず、要るビルドを自分で用意する。作るヘッダ（`include/lrexos/version.h`）だけは置き場所を分けていないが、`npm test` の前の `make all link` が先に作るので、テストの間は変わらない。ヘッダが無いままテストを直接動かしたときに備えて、Makefile は、ヘッダを別の名前で書き終えてから名前を変えて置く（同時に動いたビルドが、書きかけを読まない）。
+- ビルドのテスト（`tests/tools/build.test.ts`）は、本物の Makefile を、実行のたびに新しく作る置き場所（`build/test-*` の下）で動かす。本物の `obj/`・`build/` の成果物は作り直さない（`make check` の全体のテストも、専用の置き場所で動かす）。1 つのテストは、前のテストの成果物に頼らず、要るビルドを自分で用意する。作るヘッダ（`include/lrexos/version.h`）だけは置き場所を分けていないが、`npm test` の前の `make all test-apps link` が先に作るので、テストの間は変わらない。ヘッダが無いままテストを直接動かしたときに備えて、Makefile は、ヘッダを別の名前で書き終えてから名前を変えて置く（同時に動いたビルドが、書きかけを読まない）。
 - lrexos のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を `@z80-lens/*` で import する（要件 REL-03。試作の `vitest.config.ts` と `tsconfig.json` の形）。
 - **AD-17** `@z80-lens/*` は `external/z80-lens/src/*` を指す。`external/z80-lens` は、`make link` が作るリンクとする（既定は隣の `../z80-lens`。`Z80_LENS_DIR` で変えられる）。手元では Z80-Lens の作業コピーを、CI では `z80-lens.ref` の SHA を隣に取り出したものを指す（6.2）。
   - `make link` は、テストが使う層（Phase 1 は `src/core`・`src/loader`。Phase 2 からは `src/hostfs` を足す）が `z80-lens.ref` のコミットと違うときに、警告を出す（止めない）。Z80-Lens の作業コピーが先へ進んでいても、使う層が同じなら警告は出ない。
   - 理由: Phase 2 からは 2 つのリポジトリを同時に直すので、手元では作業コピーをそのまま使えるほうがよい。固定した版での合格は、CI が確かめる。
-  - `npm test` は、先に `make all link` を行う（`package.json` の `pretest`）。古いイメージでテストが通ることを防ぐ。
+  - `npm test` は、先に `make all test-apps link` を行う（`package.json` の `pretest`）。古いイメージでテストが通ることを防ぐ（Phase 3 Step 3 で `test-apps` を足した）。
 
 ### 6.2 CI
 
@@ -692,6 +709,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   3. `z80-lens.ref` の SHA で Z80-Lens を取り出し、`npm ci`、型検査、Vitest
   - 2 つのリポジトリを、手元と同じく隣どうしに取り出す（`lrexos/` と `z80-lens/`）。`external/z80-lens` は、CI でも `make link` が作る（AD-17）。手元と CI で、同じ Makefile の同じ道を通る。
   - SDCC の配布物は、展開する前の形でキャッシュし、キャッシュから取り出したときも、毎回 SHA-256 を確かめる。
+  - Phase 3 Step 3 から、`make` は libc とアプリも作り、ライブラリをまとめる `sdar` を使う（SDCC の配布物の `bin/` のものを使う見込み。CI の「道具の版」で版を表示する）。確認用のアプリは、`npm test` の前の `make all test-apps link` が作る。
   - `tools/sdcc.sha256` の値は、SourceForge の公式の配布物（`sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2`）を 2026-12-19 に取得して計算した（実測。2 回取得して同じ値）。配布元が公開している SHA-256 と照らしたものではない。
   - `build/size.txt`・`build/stack.txt` と OS のイメージを、CI の成果物として残す（要件 MSR-01）。
   - リポジトリは、2026-12-19（Phase 1 の Step 4 の後）に、GitHub に非公開（private）で置いた（要件 REL-02）。
@@ -914,6 +932,7 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-26 | 組み込みコマンドの出力は FD 1 に、エラーの文は FD 2 に `k_write` で書き、短い書き込みの残りを書く。プロンプトと行の入力のエコーは tty に直接書く | リダイレクトとパイプで、FD 1 を差し替えるだけで出力を向けられる。外部コマンドと同じ道で、同じエラーを返す |
 | AD-27 | 共通の部分は、アプリの番地を `uint16_t` で扱い、メモリには配列 `app_area`（Z80 では `0x0100` の記号、ホストのテストでは配列）を通して触る。引数のブロックは 1 バイトずつ読み、範囲は ABI の大きさで検査する | 共通の部分を、ホストの C コンパイラでも組み立てて、番地の検査とローダーをホストでテストできる。ホストの構造体の並びと大きさに頼らない |
 | AD-28 | シェルは、名前に `/` があればそのまま、無ければ `/bin/<名前>` を `program_run` に渡し、正規化は `k_*` に任せる。`-EINTR` と終了コードは表示しない | 正規化の結果は `k_*` が書き換えるので、先に正規化しても写しが要り、得るものが無い。`^C` は 1 回だけ（SC-16）。終了コードは要件 SH-06 |
+| AD-29 | アプリは 1 つの C のファイルから作る。リンクと `lrx-builder` を 1 つの規則で行い、リンクの出力は `obj/` に、`.lrx` だけを `build/bin/` に置く。libc のライブラリは毎回作り直す | `build/bin/` が初期 FS の `/bin` になる。1 秒の時刻の細かさでも、リンクしたものを必ず LRX にする。消した関数が残らない |
 
 ## 付録 A. Phase 0 の技術検証の記録
 
@@ -1766,3 +1785,4 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消した
 | 0.36 | 2026-12-20 | Phase 2 のコードの再レビューの結果を、付録 B.21 に記録した（B.20 の 7 件はすべて解決、新しい指摘は Minor 1。直しは `bios.md` 0.12）。本文は変えていない |
 | 0.37 | 2026-12-20 | Phase 3 Step 1（システムコールの入口と振り分け）。共通の部分がアプリのメモリに触る方法と、`arch/` の入口の宣言の置き場所を決めた（2.4、AD-27。13 章）。0 ページの `0x0008` を `syscall_entry` にした（2.2）。アプリの領域の SP を分けて数えること（AD-03）、入口のテストの仕方（6.1）、モジュールの表（1.3）を書いた。`VERSION` を `0.3.0` にした（AD-16） |
 | 0.38 | 2026-12-20 | Phase 3 Step 2（LRX・`lrx-builder`・ローダー・コマンドの探し方）。外部コマンドの探し方と実行の表示を決めた（3.2、AD-28。13 章。正規化してから渡す、の記述を改めた）。後始末の置き場所と、tty の読み残しを捨てることを書いた（AD-06）。ローダーのテストの仕方（6.1）、モジュールの表（1.3）を書いた |
+| 0.39 | 2026-12-20 | Phase 3 Step 3（crt0・libc・補助関数・`hello`・確認用のアプリ）。アプリのビルドの形を AD-29 に、`make libc`・`make apps`・`make test-apps` を 5.1 に、libc と確認用のアプリのテストのしかたを 6.1 に書いた。`npm test` の前に `make test-apps` を足した（AD-17）。1.3・1.4 に `tests/z80/apps/` を足した。`check-common` が libc の C も調べることを、1.2 と 5.1 に、CI が `sdar` を使うことを 6.2 に書いた |

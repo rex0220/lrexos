@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { SYS, code, halt, ld, ret, rst08, startProgram, syscall, sysargs } from './asm';
 import { BUF, Bios, O, RECORD, errno, pattern } from './bios';
 import { Kernel } from './kernel';
+import { cApp } from './apps';
 import { calls, cstring, fsWithPrograms, hello, lrx } from './lrx';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
@@ -277,6 +278,38 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       expect(machine.spOutside, name).toBe(0);
     }
     expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('C のアプリの実行（crt0・libc・補助関数。シェルから。Phase 3 Step 3）', () => {
+    const machine = tracked({
+      hostFs: fsWithPrograms({
+        '/bin/hello': cApp('bin', 'hello').lrx,
+        '/bin/abi': cApp('test-apps', 'abi').lrx,
+        '/bin/arith': cApp('test-apps', 'arith').lrx,
+        '/bin/example': cApp('test-apps', 'example').lrx,
+      }),
+    });
+    const scenes: readonly (readonly [string, () => void])[] = [
+      ['C app: hello (15 arguments)', () => void machine.line('hello 1 2 3 4 5 6 7 8 9 a b c d e f')],
+      ['C app: example (puts)', () => void machine.line('example')],
+      ['C app: abi (exit)', () => void machine.line('abi exit 7')],
+      ['C app: arith (helpers)', () => void machine.line('arith')],
+      // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
+      ['C app: hello, output error (lrx_perror)', () => {
+        const k = new Kernel(machine);
+        expect(k.close(1)).toBe(0);
+        expect(k.open('/dev/led', O.WRITE)).toBe(1);
+        expect(machine.line('hello')).toBe('hello\nhello: Function not implemented\nlrex:/$ ');
+      }],
+    ];
+    for (const [name, action] of scenes) {
+      const used = measure(name, machine, action);
+      expect(used, name).toBeGreaterThan(0);
+      expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      expect(machine.spInApp, name).toBeGreaterThan(0);
+      expect(machine.spOutside, name).toBe(0);
+    }
+    expect(machine.fs?.handles()).toEqual([]); // /dev/led は HostFS のハンドルを持たない
   });
 
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {

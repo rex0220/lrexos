@@ -30,10 +30,10 @@ export function loadIhx(name: string): ProgramImage {
   return { segments: result.program.segments, entry: 0x0000 };
 }
 
-/** build/ の記号の一覧（.noi）を読む（名前 → 番地）。 */
-export function readNoi(name: string): ReadonlyMap<string, number> {
+/** 記号の一覧（.noi）を読む（名前 → 番地）。名前の文字列は build/ からの相対パス。URL はそのまま読む。 */
+export function readNoi(name: string | URL): ReadonlyMap<string, number> {
   const symbols = new Map<string, number>();
-  for (const line of readFileSync(new URL(name, BUILD), 'utf8').split('\n')) {
+  for (const line of readFileSync(typeof name === 'string' ? new URL(name, BUILD) : name, 'utf8').split('\n')) {
     const match = /^DEF (\S+) 0x([0-9A-Fa-f]+)$/.exec(line.trim());
     if (match?.[1] !== undefined && match[2] !== undefined) {
       symbols.set(match[1], Number.parseInt(match[2], 16));
@@ -202,7 +202,16 @@ export class LrexMachine {
    * Z80-Lens が実装していない命令に着いたら、例外を投げる（Z80-Lens は状態を変えずに戻るので、進まない）。
    */
   run(limit = 200_000_000): RunResult {
-    const breakpoints = new Set([this.waitAddress]);
+    return this.runStopping([], () => undefined, limit);
+  }
+
+  /**
+   * run と同じに動かし、途中で PC が stops の番地に着くたびに、onStop（着いた番地）を呼んでから続ける
+   * （その番地の命令を実行する前に呼ぶ。アプリの途中のレジスタとメモリを見るのに使う）。
+   */
+  runStopping(stops: readonly number[], onStop: (pc: number) => void, limit = 200_000_000): RunResult {
+    const breakpoints = new Set([this.waitAddress, ...stops]);
+    const stopAt = new Set(stops);
     // スタックを測るときは、1 命令ずつ進めて、命令の後の SP を見る
     const step = this.trackStack ? { maxSteps: 1 } : { maxTStates: SLICE };
     let text = '';
@@ -222,6 +231,11 @@ export class LrexMachine {
       if (summary.stopReason === 'halted' || summary.stopReason === 'waiting') {
         this.output += text;
         return { text, tStates, halted: true };
+      }
+      if (stopAt.has(this.board.cpu.pc) && summary.stopReason === 'breakpoint') {
+        onStop(this.board.cpu.pc);
+        first = true; // 同じ番地のブレークポイントで、また止まらない
+        continue;
       }
       if (this.board.cpu.pc === this.waitAddress) {
         const uart = this.board.uart.getState();

@@ -45,10 +45,10 @@ function products(directory: string): string[] {
 
 const ALL_PRODUCTS = ['lrexos.ihx', 'lrexos.map', 'lrexos.noi', 'size.txt'];
 
-/** 置き場所に、成功したビルドを用意する。 */
-function built(name: string) {
+/** 置き場所に、成功したビルドを用意する（既定は OS だけ。goal に all を渡すと、アプリも作る）。 */
+function built(name: string, goal: 'kernel' | 'all' = 'kernel') {
   const at = place(name);
-  const run = make([...at.dirs, 'all']);
+  const run = make([...at.dirs, goal]);
   expect(run.status, run.output).toBe(0);
   expect(products(at.out)).toEqual(ALL_PRODUCTS);
   return at;
@@ -67,7 +67,7 @@ function sources(name: string, files: Readonly<Record<string, string>>): string 
 
 describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
   it('成功したビルドは、イメージ・記号の一覧・マップ・大きさの報告を作る。もう一度動かしても、何もしない', () => {
-    const at = built('success');
+    const at = built('success', 'all');
     const again = make([...at.dirs, 'all']);
     expect(again.status, again.output).toBe(0);
     expect(again.output).toContain('Nothing to be done');
@@ -77,13 +77,13 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
     const at = built('link-failure');
     // モジュールを 1 つ（klib）外してリンクさせる。
     // -W で、オブジェクトを「新しい」と見なさせる（同じ秒のうちに作った成果物でも、リンクし直す）
-    const run = make([...at.dirs, '-W', `${at.obj}/kernel/main.rel`, 'KERNEL_C=kernel/main.c kernel/tty.c kernel/error.c', 'all']);
+    const run = make([...at.dirs, '-W', `${at.obj}/kernel/main.rel`, 'KERNEL_C=kernel/main.c kernel/tty.c kernel/error.c', 'kernel']);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('Undefined Global');
     expect(products(at.obj)).toEqual([]); // .ihx・.noi・.map・.lk
     expect(products(at.out)).toEqual([]);
     // 失敗の後で、もう一度ビルドすれば、成果物がそろう
-    const again = make([...at.dirs, 'all']);
+    const again = make([...at.dirs, 'kernel']);
     expect(again.status, again.output).toBe(0);
     expect(products(at.out)).toEqual(ALL_PRODUCTS);
   });
@@ -92,7 +92,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
     const at = built(`missing-${name.slice(-3)}`);
     const before = readFileSync(`${root}${at.out}/${name}`, 'utf8');
     rmSync(`${root}${at.out}/${name}`);
-    const run = make([...at.dirs, 'all']);
+    const run = make([...at.dirs, 'kernel']);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toContain('--no-std-crt0'); // リンクからやり直す
     expect(run.output).toContain('tools/check-size.ts');
@@ -108,7 +108,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
     expect(changed).not.toBe(before);
     writeFileSync(path, changed);
     // -W で、書き換えたファイルを「新しい」と見なさせる（同じ秒のうちの書き換えは、make には見えない）
-    const run = make([...at.dirs, '-W', `${at.out}/lrexos.noi`, 'all']);
+    const run = make([...at.dirs, '-W', `${at.out}/lrexos.noi`, 'kernel']);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toContain('tools/check-size.ts');
     expect(readFileSync(path, 'utf8')).toBe(before);
@@ -123,7 +123,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
     writeFileSync(path, before.replace(/^DEF s__DATA 0xF000$/m, 'DEF s__DATA 0xF100'));
     // 書き換えたファイルの時刻を、報告より古くする: make には、書き換えが見えない
     utimesSync(path, stamp.atime, new Date(stamp.mtimeMs - 5000));
-    const all = make([...at.dirs, 'all']);
+    const all = make([...at.dirs, 'kernel']);
     expect(all.status, all.output).toBe(0);
     expect(all.output).toContain('Nothing to be done');
     // make check-size は、見つけて失敗し、報告を残さない
@@ -132,7 +132,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
     expect(check.output).toContain('error: noi: s__DATA is 0xF100, but the map says 0xF000');
     expect(products(at.out)).toEqual(['lrexos.ihx', 'lrexos.map', 'lrexos.noi']);
     // 次の make は、リンクからやり直して、成果物を戻す
-    const again = make([...at.dirs, 'all']);
+    const again = make([...at.dirs, 'kernel']);
     expect(again.status, again.output).toBe(0);
     expect(readFileSync(path, 'utf8')).toBe(before);
     expect(products(at.out)).toEqual(ALL_PRODUCTS);
@@ -140,7 +140,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
 
   it('マップが新しくなったら、大きさの検査をやり直す（AD-22）', () => {
     const at = built('touched-map');
-    const run = make([...at.dirs, '-n', '-W', `${at.out}/lrexos.map`, 'all', 'check-size']);
+    const run = make([...at.dirs, '-n', '-W', `${at.out}/lrexos.map`, 'kernel', 'check-size']);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toContain('tools/check-size.ts');
   });
@@ -148,19 +148,19 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
   it('大きさの検査に失敗したら、前に合格した報告も残さない。次の make も、失敗する', () => {
     const at = built('check-failure');
     // 同じ置き場所で、変数の置き場所だけを変えてリンクし直す（-W で、同じ秒のうちでもリンクし直す）
-    const bad = [...at.dirs, 'OS_DATA_LOC=0xFBF0', '-W', `${at.obj}/kernel/main.rel`, 'all'];
+    const bad = [...at.dirs, 'OS_DATA_LOC=0xFBF0', '-W', `${at.obj}/kernel/main.rel`, 'kernel'];
     const run = make(bad);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('result: FAILED');
     expect(products(at.out)).toEqual(['lrexos.ihx', 'lrexos.map', 'lrexos.noi']);
-    const again = make([...at.dirs, 'OS_DATA_LOC=0xFBF0', 'all']);
+    const again = make([...at.dirs, 'OS_DATA_LOC=0xFBF0', 'kernel']);
     expect(again.status).not.toBe(0);
     expect(again.output).toContain('result: FAILED');
   });
 
   it('変数がスタックの領域に入る配置は、大きさの検査で失敗する（報告のファイルを残さない）', () => {
     const at = place('bad-data');
-    const run = make([...at.dirs, 'OS_DATA_LOC=0xFBF0', 'all']);
+    const run = make([...at.dirs, 'OS_DATA_LOC=0xFBF0', 'kernel']);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('error: data: area _DATA (0xFBF0-');
     expect(run.output).toContain('result: FAILED');
@@ -169,7 +169,7 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
 
   it('コードがアプリの領域に入る配置は、大きさの検査で失敗する', () => {
     const at = place('bad-code');
-    const run = make([...at.dirs, 'OS_CODE_LOC=0x9F00', 'all']);
+    const run = make([...at.dirs, 'OS_CODE_LOC=0x9F00', 'kernel']);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('error: code: area _CODE (0x9F00-');
     expect(run.output).toContain('error: image: record 0x9F00-');
@@ -231,13 +231,37 @@ describe('警告の設定の検査（docs/abi-z80.md の 8.2。要件 BLD-04）'
     const directory = sources('pragma', { 'ok.c': 'int y;\n', 'bad.c': 'int x;\n#/**/pragma disable_warning 85\n' });
     const run = make(['check-warnings', `OS_DIRS=${directory}`]);
     expect(run.status).not.toBe(0);
-    expect(run.output).toContain('bad.c:2: #pragma in the OS source');
+    expect(run.output).toContain('bad.c:2: #pragma in the source');
     expect(run.output).not.toContain('check-warnings: OK');
   });
 
   it('検査するディレクトリが無いと、合格にしない', () => {
     const run = make(['check-warnings', `OS_DIRS=${work}/no-such-directory`]);
     expect(run.status).not.toBe(0);
+    expect(run.output).not.toContain('check-warnings: OK');
+  });
+
+  it.each([
+    ['libc に --Werror が無い', 'LIBC_CFLAGS=-mz80 --opt-code-size -Ilibc/include -Iinclude', 'libc の LIBC_CFLAGS に --Werror がありません'],
+    ['libc に --disable-warning がある', 'LIBC_CFLAGS=-mz80 --Werror --disable-warning 85 -Ilibc/include -Iinclude', 'libc のビルドに --disable-warning があります'],
+    ['アプリに --Werror が無い', 'APP_CFLAGS=-mz80 -Ilibc/include --disable-warning 323', 'アプリの APP_CFLAGS に --Werror がありません'],
+    ['アプリに 323 が無い', 'APP_CFLAGS=-mz80 --Werror -Ilibc/include', '323 の 1 つだけではありません'],
+    ['アプリに 323 のほかの警告がある', 'APP_CFLAGS=-mz80 --Werror --disable-warning 323 --disable-warning 85', '323 の 1 つだけではありません'],
+    ['アプリのリンクに警告を消す指定がある', 'APP_LDFLAGS=-mz80 --disable-warning 126', '323 の 1 つだけではありません'],
+    ['例のファイルで消す警告が 85 でない', 'EXAMPLE_WARNINGS=--disable-warning 84', '計画 16.3 の例のファイル 1 つだけのものではありません'],
+    ['85 を消すファイルが 2 つある', 'EXAMPLE_C=tests/z80/apps/example.c tests/z80/apps/abi.c', '計画 16.3 の例のファイル 1 つだけのものではありません'],
+  ])('%s と失敗する', (_name, setting, message) => {
+    const run = make(['check-warnings', setting]);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain(message);
+    expect(run.output).not.toContain('check-warnings: OK');
+  });
+
+  it('libc・アプリ・確認用のアプリのソースに #pragma があると失敗する', () => {
+    const directory = sources('app-pragma', { 'app.c': 'int x;\n#pragma disable_warning 85\n' });
+    const run = make(['check-warnings', `APP_DIRS=${directory}`]);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain('app.c:2: #pragma in the source');
     expect(run.output).not.toContain('check-warnings: OK');
   });
 
@@ -249,6 +273,101 @@ describe('警告の設定の検査（docs/abi-z80.md の 8.2。要件 BLD-04）'
     expect(run.status).not.toBe(0);
     expect(run.output).toMatch(/warning 85|error 85/);
     expect(existsSync(`${root}${at.obj}/${directory}/unused.rel`)).toBe(false);
+  });
+});
+
+/** 置き場所の中の、ファイルの名前（無ければ空）。 */
+function names(directory: string): string[] {
+  const path = `${root}${directory}`;
+  return existsSync(path) ? readdirSync(path).sort() : [];
+}
+
+/** 計画 16.3 の例（argc と argv を使わないので、warning 85 が出る）。 */
+const PLAN_EXAMPLE = '#include <stdio.h>\nint main(int argc, char **argv)\n{\n    puts("Hello, LrexOS!");\n    return 0;\n}\n';
+
+describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/abi-z80.md の 8.2・8.3。要件 BLD-02〜BLD-04）', () => {
+  it('make apps は、build/bin に .lrx だけを置き、リンクの出力は obj/bin に置く。もう一度動かしても、何もしない', () => {
+    const at = place('apps');
+    const run = make([...at.dirs, 'apps']);
+    expect(run.status, run.output).toBe(0);
+    expect(names(`${at.out}/bin`)).toEqual(['hello.lrx']);
+    expect(names(`${at.obj}/bin`)).toEqual(['hello.ihx', 'hello.lk', 'hello.map', 'hello.noi']);
+    expect(names(`${at.out}/libc`)).toEqual(['lrexos.lib']);
+    const again = make([...at.dirs, 'apps']);
+    expect(again.status, again.output).toBe(0);
+    expect(again.output).toContain('Nothing to be done');
+    // ライブラリからは、使った関数のオブジェクトだけが入る（AB-08）
+    const map = readFileSync(`${root}${at.obj}/bin/hello.map`, 'utf8');
+    expect(map).toContain('[ lrx_write_all.rel ]');
+    expect(map).toContain('[ lrx_perror.rel ]');
+    expect(map).not.toContain('[ divsint.rel ]');
+    expect(map).not.toContain('[ memcpy.rel ]');
+    expect(map).not.toContain('[ puts.rel ]');
+  });
+
+  it('ライブラリは、前のものを消してから作り直す（libc のソースから消した関数が、残らない）', () => {
+    const at = place('libc-rebuild');
+    const full = make([...at.dirs, 'libc']);
+    expect(full.status, full.output).toBe(0);
+    const members = (): string[] => {
+      const list = spawnSync('sdar', ['-t', `${root}${at.out}/libc/lrexos.lib`], { encoding: 'utf8' });
+      return list.stdout.split('\n').filter((line) => line !== '');
+    };
+    expect(members()).toContain('puts.rel');
+    // puts.c を除いた一覧で作り直させる（-W で、残すオブジェクトを「新しい」と見なさせる）
+    const subset = 'LIBC_C=libc/src/strlen.c libc/src/write.c';
+    const run = make([...at.dirs, subset, '-W', `${at.obj}/libc/src/strlen.rel`, 'libc']);
+    expect(run.status, run.output).toBe(0);
+    expect(members()).not.toContain('puts.rel');
+    expect(members()).toContain('strlen.rel');
+  });
+
+  it('アプリのリンクが未定義の記号（32 ビットの割り算）で失敗したら、.ihx・.noi・.map・.lk と、前のビルドの .lrx を残さない', () => {
+    // (int)(a * b) は、SDCC が 16 ビットの掛け算（__mulint）に縮める（実測）。割り算は縮められない
+    const directory = sources('div32', {
+      'ok/div.c': 'int main(void)\n{\n    return 0;\n}\n',
+      'bad/div.c': 'volatile long a = 300000;\nvolatile long b = 4;\nint main(void)\n{\n    return (int)(a / b);\n}\n',
+    });
+    const at = place('app-link-failure');
+    const ok = make([...at.dirs, `APP_C=${directory}/ok/div.c`, 'apps']);
+    expect(ok.status, ok.output).toBe(0);
+    expect(names(`${at.out}/bin`)).toEqual(['div.lrx']);
+    // make 3.81 の時刻の分解能は 1 秒で、同じ秒にできた .rel では、リンクし直さない（実測）。
+    // .rel を先に作り、-W で新しいとみなさせる（無い .rel に -W を付けると、コンパイルを飛ばす）
+    const badRel = `${at.obj}/${directory}/bad/div.rel`;
+    const compiled = make([...at.dirs, `APP_C=${directory}/bad/div.c`, badRel]);
+    expect(compiled.status, compiled.output).toBe(0);
+    const bad = make([...at.dirs, `APP_C=${directory}/bad/div.c`, '-W', badRel, 'apps']);
+    expect(bad.status, bad.output).not.toBe(0);
+    expect(bad.output).toContain('Undefined Global');
+    expect(bad.output).toContain('__divslong');
+    expect(names(`${at.obj}/bin`)).toEqual([]);
+    expect(names(`${at.out}/bin`)).toEqual([]); // 前に成功したビルドの div.lrx も消えた
+    // 直せば、作り直す
+    const again = make([...at.dirs, `APP_C=${directory}/ok/div.c`, '-W', `${at.obj}/${directory}/ok/div.rel`, 'apps']);
+    expect(again.status, again.output).toBe(0);
+    expect(names(`${at.out}/bin`)).toEqual(['div.lrx']);
+  });
+
+  it('アプリは warning 323（main の引数）を消してコンパイルし、ほかの警告では失敗する。warning 85 を消すのは、例のファイルだけ', () => {
+    const directory = sources('test-apps-warnings', { 'example.c': PLAN_EXAMPLE, 'other.c': PLAN_EXAMPLE });
+    const at = place('test-apps-warnings');
+    const run = make([...at.dirs, `TEST_APP_DIR=${directory}`, '-k', 'test-apps']);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toMatch(/other\.c:\d+: (warning|error) 85/);
+    expect(run.output).not.toMatch(/example\.c:\d+: (warning|error) 85/);
+    expect(run.output).not.toMatch(/: (warning|error) 323/);
+    expect(names(`${at.out}/test-apps`)).toEqual(['example.lrx']);
+    expect(existsSync(`${root}${at.obj}/${directory}/other.rel`)).toBe(false);
+  });
+
+  it('libc のソースは、警告を消さずにコンパイルする（警告で失敗する）', () => {
+    const directory = sources('libc-warning', { 'unused.c': 'int unused_parameter(int value)\n{\n    return 1;\n}\n' });
+    const at = place('libc-warning');
+    const run = make([...at.dirs, `LIBC_C=${directory}/unused.c`, 'libc']);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toMatch(/warning 85|error 85/);
+    expect(names(`${at.out}/libc`)).toEqual([]);
   });
 });
 
@@ -270,6 +389,7 @@ describe('ホストのテストの置き場所（docs/architecture.md の 5.1）
     const run = make([`BUILD=${workPath}host-absolute`, 'test-host']);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toContain('test_shell:');
+    expect(run.output).toContain('test_libc:');
     expect(run.output).toContain(' 0 failures');
   });
 });

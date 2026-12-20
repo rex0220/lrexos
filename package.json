@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "pretest": "make all link",
+    "pretest": "make all test-apps link",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

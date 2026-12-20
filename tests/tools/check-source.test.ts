@@ -195,9 +195,9 @@ describe('共通の部分: include（要件 BSP-01）', () => {
     // 検査は「/*」から注釈と読むので、後ろの行は見えない。語そのものを違反にする
     const source = `#if !${word}(<a/*b>)\n#pragma disable_warning 85\n#include "../boards/z80-lens/board.h"\n// */\n#endif\n`;
     expect(checkCommonText(source, () => false).map((finding) => `${finding.line}: ${finding.message}`)).toEqual([
-      `1: ${word} in the OS source (the check cannot read its header name as SDCC does) (BSP-01)`,
+      `1: ${word} in the source (the check cannot read its header name as SDCC does) (BSP-01)`,
     ]);
-    expect(pragma(source)).toEqual([`1: ${word} in the OS source (the check cannot read its header name as SDCC does) (BLD-04)`]);
+    expect(pragma(source)).toEqual([`1: ${word} in the source (the check cannot read its header name as SDCC does) (BLD-04)`]);
     // 別の名前を付ける行でも、見つける。注釈と文字列の中、似た名前は、見ない
     expect(pragma(`#define HI ${word}\n`)).toHaveLength(1);
     expect(common(`#ifdef ${word}\n#endif\n`)).toHaveLength(1);
@@ -234,23 +234,23 @@ describe('共通の部分: include（要件 BSP-01）', () => {
     expect(logicalLines("a ??( ??) ??< ??> ??! ??- ??' ??= ??/\nb ???= ?\\\n?= c\n").map((line) => line.code)).toEqual(['a [ ] { } | ~ ^ # b ?# ??= c']);
     // 「??'」は「^」。置き換えないと、「'」から文字の定数と読み、後ろの注釈の始まりを取り違える
     const hidden = "int x = '??'/*';\n#pragma save\n/* */\n";
-    expect(pragma(hidden)).toEqual(['2: #pragma in the OS source (BLD-04)']);
+    expect(pragma(hidden)).toEqual(['2: #pragma in the source (BLD-04)']);
     // SDCC の前処理は、__has_include を語として読み、2〜3 行目を指令として読む（実測）
     const source = "#if 1 ??' __has_include(<a'/*b>)\n#pragma disable_warning 85\n#include \"../boards/z80-lens/board.h\"\n// */\n#endif\n";
     expect(checkCommonText(source, () => false).map((finding) => `${finding.line}: ${finding.message}`)).toEqual([
-      '1: __has_include in the OS source (the check cannot read its header name as SDCC does) (BSP-01)',
+      '1: __has_include in the source (the check cannot read its header name as SDCC does) (BSP-01)',
       '3: include not allowed in the common part: #include "../boards/z80-lens/board.h" (BSP-01)',
     ]);
     expect(pragma(source)).toEqual([
-      '1: __has_include in the OS source (the check cannot read its header name as SDCC does) (BLD-04)',
-      '2: #pragma in the OS source (BLD-04)',
+      '1: __has_include in the source (the check cannot read its header name as SDCC does) (BLD-04)',
+      '2: #pragma in the source (BLD-04)',
     ]);
   });
 
   it('ファイルの初めの BOM は読み飛ばす（SDCC の前処理と同じ）。ほかの場所の U+FEFF は、読み飛ばさない', () => {
     expect(common('\uFEFF#include <stdint.h>\nint a;\n')).toEqual([]);
     expect(pragma('\uFEFF#include <stdint.h>\nint a;\n')).toEqual([]);
-    expect(pragma('\uFEFF#pragma save\n')).toEqual(['1: #pragma in the OS source (BLD-04)']);
+    expect(pragma('\uFEFF#pragma save\n')).toEqual(['1: #pragma in the source (BLD-04)']);
     expect(logicalLines('\uFEFFint a;\n\uFEFFint b;\n').map((line) => line.code)).toEqual(['int a;', '\uFEFFint b;']);
   });
 
@@ -304,6 +304,31 @@ describe('共通の部分: include（要件 BSP-01）', () => {
   });
 });
 
+describe('libc の C（docs/syscall.md の SC-30。要件 BSP-01・BSP-05 と同じ検査）', () => {
+  const libc = (source: string) =>
+    checkCommonText(source, (name) => name === 'local.h', true).map((finding) => `${finding.line}: ${finding.message}`);
+
+  it('共通の部分と同じヘッダに加えて、libc の 4 つのヘッダを通す', () => {
+    const source = ['#include <stdint.h>', '#include <stddef.h>', '#include <lrexos/errtext.h>', '#include <lrexos.h>', '#include <stdio.h>', '#include <string.h>', '#include <stdlib.h>', '#include "local.h"', ''].join('\n');
+    expect(libc(source)).toEqual([]);
+    // 共通の部分では、libc の 4 つは通らない
+    expect(common('#include <lrexos.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n')).toHaveLength(4);
+  });
+
+  it.each([
+    ['ほかの標準のヘッダ', '#include <ctype.h>'],
+    ['POSIX のヘッダ', '#include <unistd.h>'],
+    ['引用符で書いた libc のヘッダ（その場所に、ファイルが無い）', '#include "stdio.h"'],
+    ['lrexos.h の下のディレクトリ', '#include <lrexos.h/x.h>'],
+  ])('%s は失敗する（文は「libc」）', (_name, line) => {
+    expect(libc(`int x;\n${line}\n`)).toEqual([`2: include not allowed in libc: ${line} (BSP-01)`]);
+  });
+
+  it('SDCC の拡張は失敗する（文は「libc」）', () => {
+    expect(libc('static __sfr __at(0x10) led;\n')).toEqual(['1: SDCC extension __sfr in libc (BSP-05)', '1: SDCC extension __at in libc (BSP-05)']);
+  });
+});
+
 describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
   it.each([
     ['#pragma', '#pragma disable_warning 85'],
@@ -313,21 +338,21 @@ describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
     ['継続で分けて書いた注釈の後ろの #pragma', '/\\\n**/#pragma disable_warning 85'],
     ['2 文字表記の #', '%:pragma disable_warning 85'],
   ])('%s を見つける', (_name, line) => {
-    expect(pragma(`int x;\n${line}\n`)).toEqual(['2: #pragma in the OS source (BLD-04)']);
+    expect(pragma(`int x;\n${line}\n`)).toEqual(['2: #pragma in the source (BLD-04)']);
   });
 
   it('「\\」と空白で終わる行は違反にし、つないだ先の #pragma も見逃さない', () => {
-    expect(pragma('/\\  \n**/#pragma disable_warning 85\n')).toEqual([`1: ${SPACED}`, '1: #pragma in the OS source (BLD-04)']);
-    expect(pragma('int x;\n#pra\\ \t\ngma save\n')).toEqual([`2: ${SPACED}`, '2: #pragma in the OS source (BLD-04)']);
-    expect(pragma('/\\ \0\t\n**/#pragma save\n')).toEqual([`1: ${SPACED}`, '1: #pragma in the OS source (BLD-04)']);
+    expect(pragma('/\\  \n**/#pragma disable_warning 85\n')).toEqual([`1: ${SPACED}`, '1: #pragma in the source (BLD-04)']);
+    expect(pragma('int x;\n#pra\\ \t\ngma save\n')).toEqual([`2: ${SPACED}`, '2: #pragma in the source (BLD-04)']);
+    expect(pragma('/\\ \0\t\n**/#pragma save\n')).toEqual([`1: ${SPACED}`, '1: #pragma in the source (BLD-04)']);
   });
 
   it('指令の後ろに、JavaScript が行の区切りと見る文字（U+2028・U+2029）があっても、指令を見逃さない', () => {
     // SDCC の前処理は、文字列の中のこの文字を、ただの文字として読む
     for (const separator of ['\u2028', '\u2029', '\u0085', '\u00A0']) {
       const name = `U+${separator.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
-      expect(pragma(`#pragma message("A${separator}B")\n`), name).toEqual(['1: #pragma in the OS source (BLD-04)']);
-      expect(pragma(`#pragma ${separator} save\n`), name).toEqual(['1: #pragma in the OS source (BLD-04)']);
+      expect(pragma(`#pragma message("A${separator}B")\n`), name).toEqual(['1: #pragma in the source (BLD-04)']);
+      expect(pragma(`#pragma ${separator} save\n`), name).toEqual(['1: #pragma in the source (BLD-04)']);
       expect(common(`#include <stdio.h> /* ${separator} */\n`), name).toEqual(['1: include not allowed in the common part: #include <stdio.h> (BSP-01)']);
       expect(common(`#include "std${separator}io.h"\n`), name).toHaveLength(1);
       // 認めたヘッダは、注釈の中にこの文字があっても通る
@@ -338,10 +363,10 @@ describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
   it('「#」の前後や名前の後ろに NUL があっても、#pragma を見逃さない', () => {
     // SDCC の前処理は、NUL を、警告を出して空白と読む。#pragma は、指令として残る（実測）
     for (const line of ['#\0pragma save', '\0#pragma save', '#pragma\0save', ' \0 # \0\tpragma save', '%:\0pragma save']) {
-      expect(pragma(`int x;\n${line}\n`), JSON.stringify(line)).toEqual(['2: #pragma in the OS source (BLD-04)']);
+      expect(pragma(`int x;\n${line}\n`), JSON.stringify(line)).toEqual(['2: #pragma in the source (BLD-04)']);
     }
     // 改ページ・垂直タブは、警告も出ない
-    expect(pragma('#\fpragma save\n\v#pragma save\n')).toEqual(['1: #pragma in the OS source (BLD-04)', '2: #pragma in the OS source (BLD-04)']);
+    expect(pragma('#\fpragma save\n\v#pragma save\n')).toEqual(['1: #pragma in the source (BLD-04)', '2: #pragma in the source (BLD-04)']);
     // 前処理が空白と読まない文字（U+00A0・U+2028）の後ろの「#」も、余分に拾う（見逃さない側に倒す）
     expect(pragma('\u00A0#pragma save\n#\u2028pragma save\n')).toHaveLength(2);
   });
@@ -355,9 +380,9 @@ describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
   it('ヘッダの名前の中に注釈の記号があっても、次の行の #pragma を見逃さない', () => {
     // SDCC の前処理は、include/lrexos/ に「*x.h」という名前のファイルがあれば読み、次の行を指令として読む（実測）
     expect(pragma('#include <lrexos/*x.h>\n#pragma disable_warning 85\n/* */\nint after;\n')).toEqual([
-      '2: #pragma in the OS source (BLD-04)',
+      '2: #pragma in the source (BLD-04)',
     ]);
-    expect(pragma('#include <a//b.h>\n#pragma save\n')).toEqual(['2: #pragma in the OS source (BLD-04)']);
+    expect(pragma('#include <a//b.h>\n#pragma save\n')).toEqual(['2: #pragma in the source (BLD-04)']);
   });
 
   it('中身を調べられないファイル（.h で終わらない名前、マクロで書いた名前）の include は失敗する', () => {
@@ -372,7 +397,7 @@ describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
   });
 
   it('_Pragma を見つける', () => {
-    expect(pragma('_Pragma("disable_warning 85")\n')).toEqual(['1: _Pragma in the OS source (BLD-04)']);
+    expect(pragma('_Pragma("disable_warning 85")\n')).toEqual(['1: _Pragma in the source (BLD-04)']);
   });
 
   it('注釈と文字列の中の pragma、似た名前は、見ない', () => {
@@ -398,6 +423,14 @@ describe('ディレクトリの検査と、コマンド（node tools/check-sourc
     }
     return directory;
   }
+
+  it('今の libc の C は、libc の検査に通り、共通の部分の検査には通らない（使い方の文に libc がある）', () => {
+    const ok = tool(['libc', 'libc/src', 'libc/include']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toContain('check-source: libc: OK');
+    expect(tool(['common', 'libc/src']).status).toBe(1);
+    expect(tool(['libcx', 'libc/src']).stderr).toContain('usage: node tools/check-source.ts common|libc|pragma <directory>...');
+  });
 
   it('自分たちのヘッダは、include する側の場所からたどって、共通の部分の中にあれば通る', () => {
     const directory = tree('allowed', {
@@ -478,7 +511,7 @@ describe('ディレクトリの検査と、コマンド（node tools/check-sourc
     });
     const result = checkDirectories('pragma', [directory]);
     expect(result.files).toBe(2);
-    expect(result.violations).toEqual([`${directory}/deep/er/b.h:1: #pragma in the OS source (BLD-04)`]);
+    expect(result.violations).toEqual([`${directory}/deep/er/b.h:1: #pragma in the source (BLD-04)`]);
   });
 
   it('合格なら 0、違反があれば 1 で終わる', () => {
@@ -487,7 +520,7 @@ describe('ディレクトリの検査と、コマンド（node tools/check-sourc
     expect(good.stdout).toMatch(/^check-source: common: OK \(1 files in /);
     const bad = tool(['pragma', tree('cli-bad', { 'bad.c': '#pragma x\n', 'ok.c': 'int x;\n' })]);
     expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain('bad.c:1: #pragma in the OS source (BLD-04)');
+    expect(bad.stderr).toContain('bad.c:1: #pragma in the source (BLD-04)');
     expect(bad.stderr).toContain('check-source: pragma: FAILED (1 in 2 files)');
   });
 

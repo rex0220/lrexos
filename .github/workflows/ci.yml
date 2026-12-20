@@ -73,6 +73,7 @@ jobs:
       - name: 道具の版
         run: |
           sdcc --version
+          sdar --version
           node --version
           cc --version
           make --version

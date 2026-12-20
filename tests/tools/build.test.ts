@@ -32,13 +32,18 @@ function place(name: string) {
   return { obj, out, dirs: [`OBJ=${obj}`, `BUILD=${out}`] as const };
 }
 
+/** ディレクトリ（リポジトリからの相対パス）の下のファイルの時刻を、すべて time にする（無ければ何もしない）。 */
+function stampFiles(directory: string, time: Date): void {
+  if (!existsSync(`${root}${directory}`)) return;
+  for (const entry of readdirSync(`${root}${directory}`, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) utimesSync(`${entry.parentPath}/${entry.name}`, time, time);
+  }
+}
+
 /** 置き場所の成果物の時刻を、すべて time にする。返す値は、その時刻（ミリ秒）。 */
 function stampAll(at: { obj: string; out: string }, time: Date): number {
-  for (const directory of [`${root}${at.obj}`, `${root}${at.out}`]) {
-    for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-      if (entry.isFile()) utimesSync(`${entry.parentPath}/${entry.name}`, time, time);
-    }
-  }
+  stampFiles(at.obj, time);
+  stampFiles(at.out, time);
   return time.getTime();
 }
 
@@ -92,6 +97,8 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
   it('成功したビルドは、イメージ・記号の一覧・マップ・大きさの報告を作る。もう一度動かしても、初期 FS のほかは作らない', () => {
     const at = built('success', 'all');
     expect(existsSync(`${root}${at.out}/rootfs.json`)).toBe(true);
+    // 作ったときの入力の一覧（OS・ライブラリ・各 .lrx。AD-22・AD-29）
+    expect(names(`${at.out}/inputs`)).toEqual(['bin', 'libc', 'lrexos.list']);
     const again = make([...at.dirs, 'all']);
     expect(again.status, again.output).toBe(0);
     // 初期 FS だけは、時刻に頼らず毎回作り直す（AD-30）。コンパイル・リンク・LRX の生成は動かない
@@ -101,9 +108,10 @@ describe('ビルドの成果物（要件 BLD-02、BLD-03、BLD-05）', () => {
 
   it('リンクが未定義の記号で失敗したら、途中の成果物も、前のビルドの成果物も残さない。直せば、成果物がそろう', () => {
     const at = built('link-failure');
-    // モジュールを 1 つ（klib）外してリンクさせる。
-    // -W で、オブジェクトを「新しい」と見なさせる（同じ秒のうちに作った成果物でも、リンクし直す）
-    const run = make([...at.dirs, '-W', `${at.obj}/kernel/main.rel`, 'KERNEL_C=kernel/main.c kernel/tty.c kernel/error.c', 'kernel']);
+    // モジュールを 1 つ（klib）外してリンクさせる。時刻の上では、どの成果物も新しいままにする（-W も使わない）。
+    // リンクの入力の一覧が変わったことで、リンクし直す（AD-22。6 回目の再レビュー）
+    ahead(at);
+    const run = make([...at.dirs, 'KERNEL_C=kernel/main.c kernel/tty.c kernel/error.c', 'kernel']);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('Undefined Global');
     expect(products(at.obj)).toEqual([]); // .ihx・.noi・.map・.lk
@@ -296,7 +304,7 @@ describe('警告の設定の検査（docs/abi-z80.md の 8.2。要件 BLD-04）'
     // 使わない引数（warning 85）のあるファイルを、OS のモジュールとしてコンパイルさせる
     const directory = sources('warning', { 'unused.c': 'int unused_parameter(int value)\n{\n    return 1;\n}\n' });
     const at = place('warning');
-    const run = make([...at.dirs, `${at.obj}/${directory}/unused.rel`]);
+    const run = make([...at.dirs, `KERNEL_C=${directory}/unused.c`, `${at.obj}/${directory}/unused.rel`]);
     expect(run.status).not.toBe(0);
     expect(run.output).toMatch(/warning 85|error 85/);
     expect(existsSync(`${root}${at.obj}/${directory}/unused.rel`)).toBe(false);
@@ -624,6 +632,113 @@ describe('libc とアプリのビルド（docs/architecture.md の AD-29、docs/
     expect(run.status).not.toBe(0);
     expect(run.output).toMatch(/warning 85|error 85/);
     expect(names(`${at.out}/libc`)).toEqual([]);
+  });
+});
+
+describe('作り直しの判定の範囲（docs/architecture.md の AD-22・AD-29。6 回目の再レビュー）', () => {
+  it('C のソースのディレクトリの下のヘッダを書き換えたら、libc とアプリのオブジェクトを作り直す（R1-M01）', () => {
+    const directory = sources('local-headers', {
+      'lib/extra.c': '#include "extra.h"\nint extra_value(void)\n{\n    return EXTRA_VALUE;\n}\n',
+      'lib/extra.h': '#define EXTRA_VALUE 1\n',
+      'app/app.c': '#include "inner/app.h"\nint main(void)\n{\n    return APP_VALUE;\n}\n',
+      'app/inner/app.h': '#define APP_VALUE 0\n',
+    });
+    const at = place('local-headers');
+    const args = [...at.dirs, `LIBC_C=${directory}/lib/extra.c`, `APP_C=${directory}/app/app.c`];
+    const first = make([...args, 'apps']);
+    expect(first.status, first.output).toBe(0);
+    for (const [header, source] of [
+      ['lib/extra.h', 'lib/extra.c'],
+      ['app/inner/app.h', 'app/app.c'],
+    ] as const) {
+      // ソースと成果物を前の秒に作ったことにして、ヘッダだけを新しくする
+      stampFiles(directory, new Date(Math.floor(Date.now() / 1000) * 1000 - 10_000));
+      age(at);
+      writeFileSync(`${root}${directory}/${header}`, readFileSync(`${root}${directory}/${header}`, 'utf8'));
+      expect(make([...args, '-q', 'apps']).status, header).toBe(1);
+      const run = make([...args, 'apps']);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output, header).toContain(`-c ${directory}/${source}`);
+    }
+  });
+
+  it('一覧に挙げたソースが無ければ、古いオブジェクトが残っていても失敗する（OS の C とアセンブラ、crt0。R1-M02）', () => {
+    const directory = sources('missing-source', {
+      'extra.c': 'int extra_function(void)\n{\n    return 0;\n}\n',
+      'extra_asm.s': '\t.module\textra_asm\n\t.area\t_CODE\nextra_label::\n\tret\n',
+      'crt0.s': readFileSync(`${root}libc/arch/z80/crt0.s`, 'utf8'),
+    });
+    const os = place('missing-source-os');
+    const osArgs = [
+      ...os.dirs,
+      `FS_C=fs/path.c ${directory}/extra.c`,
+      `BOARD_ASM=boards/z80-lens/hostfs_xfer.s ${directory}/extra_asm.s`,
+      'kernel',
+    ];
+    const first = make(osArgs);
+    expect(first.status, first.output).toBe(0);
+    for (const file of ['extra.c', 'extra_asm.s']) {
+      const text = readFileSync(`${root}${directory}/${file}`, 'utf8');
+      rmSync(`${root}${directory}/${file}`);
+      ahead(os);
+      const run = make(osArgs);
+      expect(run.status, file).not.toBe(0);
+      expect(run.output).toContain('No rule to make target');
+      expect(run.output).toContain(`${directory}/${file}`);
+      writeFileSync(`${root}${directory}/${file}`, text);
+    }
+    // crt0（ライブラリに入れず、リンクの先頭に直接渡す）も同じ
+    const asm = readdirSync(`${root}libc/arch/z80`).filter((name) => name.endsWith('.s') && name !== 'crt0.s');
+    const app = place('missing-source-crt0');
+    const appArgs = [
+      ...app.dirs,
+      `LIBC_CRT0=${directory}/crt0.s`,
+      `LIBC_ASM=${asm.sort().map((name) => `libc/arch/z80/${name}`).join(' ')}`,
+      'APP_C=apps/hello/hello.c',
+      'apps',
+    ];
+    const linked = make(appArgs);
+    expect(linked.status, linked.output).toBe(0);
+    rmSync(`${root}${directory}/crt0.s`);
+    ahead(app);
+    const run = make(appArgs);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain('No rule to make target');
+    expect(run.output).toContain(`${directory}/crt0.s`);
+  });
+
+  it('OS は、ソースの並びだけを変えても、リンクし直す（並びが領域の並びを決める。一覧は並びも含めて比べる。AD-22）', () => {
+    const at = built('os-order');
+    const dump = spawnSync('make', ['--no-print-directory', '-pn', ...at.dirs, 'kernel'], { cwd: root, encoding: 'utf8' });
+    const board = /^BOARD_C := (.*)$/m.exec(dump.stdout)?.[1]?.split(' ') ?? [];
+    expect(board.length).toBeGreaterThan(1);
+    ahead(at);
+    expect(make([...at.dirs, '-q', 'kernel']).status).toBe(0);
+    expect(make([...at.dirs, `BOARD_C=${[...board].reverse().join(' ')}`, '-q', 'kernel']).status).toBe(1);
+  });
+
+  it('ホストのテストも、組み立てたときの入力の一覧が変わったら、時刻によらず組み立て直す（R1-M03）', () => {
+    const at = place('host-lists');
+    const libc = `${at.out}/host/test_libc`;
+    const error = `${at.out}/host/test_error`;
+    const first = make([...at.dirs, libc, error]);
+    expect(first.status, first.output).toBe(0);
+    expect(names(`${at.out}/inputs/host`)).toEqual(['test_error.list', 'test_libc.list']);
+    ahead(at);
+    expect(make([...at.dirs, '-q', libc, error]).status).toBe(0);
+    // libc の一覧を減らすと、test_libc を組み立て直し、足りない関数で失敗する。失敗の後も、古いものを使わない
+    const subset = 'LIBC_C=libc/src/strlen.c';
+    expect(make([...at.dirs, subset, '-q', libc]).status).toBe(1);
+    const run = make([...at.dirs, subset, libc]);
+    expect(run.status).not.toBe(0);
+    expect(make([...at.dirs, subset, '-q', libc]).status).toBe(1);
+    // ほかのテストも、ソースの一覧で比べる
+    expect(make([...at.dirs, 'HOST_SRC_error=kernel/error.c kernel/klib.c', '-q', error]).status).toBe(1);
+    // 戻せば、組み立て直して通る
+    const back = make([...at.dirs, libc, error]);
+    expect(back.status, back.output).toBe(0);
+    ahead(at); // 前の ahead で、オブジェクトが組み立て直したものより新しく見えるので、そろえ直す
+    expect(make([...at.dirs, '-q', libc, error]).status).toBe(0);
   });
 });
 

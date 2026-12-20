@@ -62,10 +62,15 @@ SHELL_C    := shell/shell.c shell/parse.c shell/builtins.c
 COMMON_C   := $(KERNEL_C) $(FS_C) $(SHELL_C)
 
 GENERATED_H := include/lrexos/version.h
-HEADERS     := $(wildcard include/lrexos/*.h kernel/*.h fs/*.h shell/*.h boards/z80-lens/*.h) $(GENERATED_H)
+# 追うヘッダ（AD-29）: 決まったディレクトリと、C のソースのディレクトリの下の、すべての .h（下の階層を含む）。
+# check-common が、共通の部分と libc の "…" の include を、その中に限る。
+# $(call FIND_HDRS,<ディレクトリ>) は、無いディレクトリを飛ばす。
+FIND_HDRS    = $(if $(strip $(1)),$(shell find $(1) -name '*.h' -type f 2>/dev/null))
+HEADERS     := $(sort $(call FIND_HDRS,include arch boards kernel fs shell $(sort $(dir $(BOARD_C) $(COMMON_C)))) $(GENERATED_H))
 
-KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOARD_C:%.c=$(OBJ)/%.rel) \
-               $(COMMON_C:%.c=$(OBJ)/%.rel)
+OS_ASM_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel)
+OS_C_OBJS   := $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
+KERNEL_OBJS := $(OS_ASM_OBJS) $(OS_C_OBJS)
 
 .DELETE_ON_ERROR:
 .PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings test-host link clean FORCE
@@ -73,6 +78,19 @@ KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOAR
 all: kernel apps rootfs
 
 FORCE:
+
+# ---- 作ったときの入力の一覧（docs/architecture.md の AD-22・AD-29）----
+# OS のイメージ・libc のライブラリ・各 .lrx・ホストの各テストは、作り終えたときに、作ったときの入力の一覧を
+# $(INPUTS)/ に書く（作る前に消すので、失敗したら残らない）。Makefile を読むときに、書いた一覧と今の入力を、
+# 並びも含めて比べ、違えば（無ければ）FORCE で必ず作り直す。ソースの一覧の変化（ソースを外した・足した・別の
+# ファイルに変えた）は、時刻では分からない（GNU Make 3.81 の時刻は 1 秒の単位で、外したソースは、どの時刻も
+# 新しくしない）。比べるだけで書かないので、make -n・make -q は一覧を変えない。一覧は、成果物と同じ BUILD の
+# 下の inputs/ に、成果物の BUILD からのパスに .list を付けて置く（OBJ と BUILD を別々に変えても、ほかの成果物の
+# 一覧を信用しない）。
+# $(call STALE,<一覧のファイル>,<今の入力>) は、ファイルが無いか、中身が今の入力と違えば FORCE になる。
+INPUTS    := $(BUILD)/inputs
+SAME_LIST  = $(if $(subst x$(1),,x$(2))$(subst x$(2),,x$(1)),,same)
+STALE      = $(if $(wildcard $(1)),$(if $(call SAME_LIST,$(strip $(shell cat $(1))),$(strip $(2))),,FORCE),FORCE)
 
 # ---- 版のヘッダ（docs/architecture.md の 3.7）----
 # 置き場所（OBJ・BUILD）を変えたビルドも、同じヘッダを使う。同時に動いたビルドが、書きかけを読まないように、
@@ -86,11 +104,13 @@ $(GENERATED_H): VERSION Makefile
 	  '#endif' > $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
 # ---- コンパイル ----
-$(OBJ)/%.rel: %.s Makefile
+# オブジェクトは、どれも対象を列挙した規則（静的な型の規則）で作る。挙げたソースが無ければ、古いオブジェクトが
+# 残っていても、失敗する（型の規則は、ソースが無いと当てはまらず、make は残ったオブジェクトをそのまま使う。AD-29）。
+$(OS_ASM_OBJS): $(OBJ)/%.rel: %.s Makefile
 	@mkdir -p $(dir $@)
 	$(SDAS) $(ASFLAGS) $@ $<
 
-$(OBJ)/%.rel: %.c $(HEADERS) Makefile
+$(OS_C_OBJS): $(OBJ)/%.rel: %.c $(HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(CFLAGS) -c $< -o $@
 
@@ -108,10 +128,12 @@ $(OBJ)/%.rel: %.c $(HEADERS) Makefile
 # SDCC は、未定義の記号でリンクが失敗しても .ihx・.noi・.map・.lk を残す（実測）。
 # リンクの前に、この 4 つと前のビルドの成果物を消し、失敗したら、もう一度消してから、失敗で終わる。
 # 検査が決まりに外れたときは、size.txt だけが残らない（道具が消す。写した 3 つは、調べられるように残す）。
+# 検査が通ったら、リンクの入力の一覧（並びが領域の並びを決める）を書く。違えば、リンクからやり直す（上の INPUTS）。
 LINK_OUT     := $(OBJ)/lrexos.ihx $(OBJ)/lrexos.noi $(OBJ)/lrexos.map
 LINK_SIDE    := $(LINK_OUT) $(OBJ)/lrexos.lk
 KERNEL_IMAGE := $(BUILD)/lrexos.ihx $(BUILD)/lrexos.noi $(BUILD)/lrexos.map
 KERNEL_OUT   := $(KERNEL_IMAGE) $(BUILD)/size.txt
+OS_INPUTS    := $(INPUTS)/lrexos.list
 
 kernel: $(BUILD)/size.txt
 
@@ -119,13 +141,15 @@ ifneq ($(words $(wildcard $(KERNEL_IMAGE))),3)
 $(BUILD)/size.txt: FORCE
 endif
 
-$(BUILD)/size.txt: $(KERNEL_OBJS) tools/check-size.ts VERSION $(wildcard $(KERNEL_IMAGE))
-	@mkdir -p $(BUILD)
-	@rm -f $(LINK_SIDE) $(KERNEL_OUT)
+$(BUILD)/size.txt: $(KERNEL_OBJS) $(call STALE,$(OS_INPUTS),$(KERNEL_OBJS)) tools/check-size.ts VERSION \
+  $(wildcard $(KERNEL_IMAGE))
+	@mkdir -p $(BUILD) $(INPUTS)
+	@rm -f $(LINK_SIDE) $(KERNEL_OUT) $(OS_INPUTS)
 	$(SDCC) $(LDFLAGS) --code-loc $(OS_CODE_LOC) --data-loc $(OS_DATA_LOC) -o $(OBJ)/lrexos.ihx $(KERNEL_OBJS) \
 	  || { rm -f $(LINK_SIDE); exit 1; }
 	@cp $(LINK_OUT) $(BUILD)/
 	$(NODE) tools/check-size.ts $(BUILD)/lrexos.map $(BUILD)/lrexos.noi $(BUILD)/lrexos.ihx $@ $(VERSION)
+	@printf '%s\n' '$(KERNEL_OBJS)' > $(OS_INPUTS)
 
 # ---- libc とアプリ（docs/abi-z80.md の 8 章、docs/architecture.md の 5.1・AD-29、docs/syscall.md の SC-30）----
 # 要件 EXE-07、BLD-02〜BLD-04、SYS-07。
@@ -133,9 +157,6 @@ $(BUILD)/size.txt: $(KERNEL_OBJS) tools/check-size.ts VERSION $(wildcard $(KERNE
 # libc は、1 つの関数を 1 つのオブジェクトにして、sdar でライブラリにまとめる（AB-08）。crt0 はライブラリに入れず、
 # リンクの先頭に直接渡す。アプリは 1 つの C のファイルから作り、LRX の名前はファイルの名前とする。
 # 認める警告は、アプリの warning 323 と、計画 16.3 の例のファイルの warning 85 だけ（AB-07）。libc には付けない。
-#
-# GNU Make 3.81 は、当てはまる型の規則のうち先に書いたものを使うので、libc とアプリのコンパイルは、対象を
-# 列挙した規則（静的な型の規則）で書き、OS の規則（$(OBJ)/%.rel: %.c）と取り違えないようにする（AD-29）。
 LIBC_CFLAGS := -mz80 --opt-code-size --Werror -Ilibc/include -Iinclude
 APP_CFLAGS  := $(LIBC_CFLAGS) --disable-warning 323
 APP_LDFLAGS := $(LDFLAGS) --code-loc 0x0100 --data-loc 0
@@ -143,13 +164,14 @@ APP_LDFLAGS := $(LDFLAGS) --code-loc 0x0100 --data-loc 0
 LIBC_CRT0   := libc/arch/z80/crt0.s
 LIBC_ASM    := $(sort $(filter-out $(LIBC_CRT0),$(wildcard libc/arch/z80/*.s)))
 LIBC_C      := $(sort $(wildcard libc/src/*.c))
-LIBC_HDRS   := $(wildcard libc/include/*.h) $(HEADERS)
+LIBC_HDRS   := $(sort $(call FIND_HDRS,libc $(sort $(dir $(LIBC_C)))) $(HEADERS))
 # C のオブジェクトは、コンパイルの設定が用途で違うので、用途ごとの場所（lib・app・test-app）に、ソースのパスのまま
 # 置く（同じソースを別の用途に使っても、ほかの設定のオブジェクトを使わない。AD-29）。アセンブラは OS と同じ設定。
 # ライブラリに入れる順は、アセンブラ、C の順に、それぞれ名前の順（LIBC_C の書き順によらない。重なりは 1 つ）。
 LIBC_C_OBJS := $(sort $(LIBC_C:%.c=$(OBJ)/lib/%.rel))
-LIBC_OBJS   := $(sort $(LIBC_ASM:%.s=$(OBJ)/%.rel)) $(LIBC_C_OBJS)
-CRT0        := $(OBJ)/libc/arch/z80/crt0.rel
+LIBC_ASM_OBJS := $(sort $(LIBC_ASM:%.s=$(OBJ)/%.rel))
+LIBC_OBJS   := $(LIBC_ASM_OBJS) $(LIBC_C_OBJS)
+CRT0        := $(LIBC_CRT0:%.s=$(OBJ)/%.rel)
 LIBC        := $(BUILD)/libc/lrexos.lib
 
 # アプリ（hello と、commands/ の外部コマンド）と、確認用のアプリ。ビルドのテストが、ほかのソースに変える
@@ -160,37 +182,33 @@ TEST_APP_C   := $(sort $(wildcard $(TEST_APP_DIR)/*.c))
 EXAMPLE_C        := $(TEST_APP_DIR)/example.c
 EXAMPLE_WARNINGS := --disable-warning 85
 
+# アプリのヘッダは、libc と OS のヘッダと、ソースのディレクトリの下のヘッダを追う（AD-29）
+APP_HDRS      := $(sort $(call FIND_HDRS,$(sort $(dir $(APP_C)))) $(LIBC_HDRS))
+TEST_APP_HDRS := $(sort $(call FIND_HDRS,$(sort $(dir $(TEST_APP_C)))) $(LIBC_HDRS))
 APP_OBJS      := $(APP_C:%.c=$(OBJ)/app/%.rel)
 TEST_APP_OBJS := $(TEST_APP_C:%.c=$(OBJ)/test-app/%.rel)
 APP_LRX       := $(foreach src,$(APP_C),$(BUILD)/bin/$(basename $(notdir $(src))).lrx)
 TEST_APP_LRX  := $(foreach src,$(TEST_APP_C),$(BUILD)/test-apps/$(basename $(notdir $(src))).lrx)
 
+$(LIBC_ASM_OBJS) $(CRT0): $(OBJ)/%.rel: %.s Makefile
+	@mkdir -p $(dir $@)
+	$(SDAS) $(ASFLAGS) $@ $<
+
 $(LIBC_C_OBJS): $(OBJ)/lib/%.rel: %.c $(LIBC_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(LIBC_CFLAGS) -c $< -o $@
 
-$(APP_OBJS): $(OBJ)/app/%.rel: %.c $(LIBC_HDRS) Makefile
+$(APP_OBJS): $(OBJ)/app/%.rel: %.c $(APP_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(APP_CFLAGS) -c $< -o $@
 
-$(TEST_APP_OBJS): $(OBJ)/test-app/%.rel: %.c $(LIBC_HDRS) Makefile
+$(TEST_APP_OBJS): $(OBJ)/test-app/%.rel: %.c $(TEST_APP_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(SDCC) $(APP_CFLAGS) $(if $(filter $(EXAMPLE_C),$<),$(EXAMPLE_WARNINGS)) -c $< -o $@
 
 # ライブラリは、前のものを消してから、すべてのオブジェクトで作り直す（消した関数が残らない。AD-29）。
-# オブジェクトが新しくなったときのほかに、入力の一覧が変わったとき（ソースを消した・足した・別のファイルに変えた）
-# も、作り直す。入力の一覧の変化は、時刻では比べない（GNU Make 3.81 の時刻は 1 秒の単位）:
-# - ライブラリは作り終えたときに、各 .lrx はリンクし終えたときに、作ったときの入力の一覧をファイルに書く（作る前に
-#   消す）。ライブラリは入れたオブジェクト、.lrx はリンクの入力のすべて（アプリのオブジェクト・crt0・libc）。
-# - 一覧は、成果物と同じ BUILD の下の inputs/ に、成果物の BUILD からのパスに .list を付けて置く。成果物と一覧が
-#   組になるので、OBJ と BUILD を別々に変えても、ほかの成果物の一覧を信用しない。
-# - Makefile を読むときに、書いた一覧と今の入力の中身を比べ、違えば（無ければ）FORCE で必ず作り直す。
-# - 比べるだけで書かないので、make -n・make -q は一覧を変えない。
-# $(call STALE,<一覧のファイル>,<今の入力>) は、ファイルの一覧が今の入力と違うか、ファイルが無ければ FORCE になる。
-INPUTS       := $(BUILD)/inputs
+# オブジェクトが新しくなったときのほかに、入力の一覧（入れたオブジェクト）が変わったときも、作り直す（上の INPUTS）。
 LIBC_MEMBERS := $(INPUTS)/libc/lrexos.lib.list
-LIST_DIFF     = $(if $(1),$(filter-out $(1),$(2))$(filter-out $(2),$(1)),missing)
-STALE         = $(if $(call LIST_DIFF,$(strip $(shell cat $(1) 2>/dev/null)),$(strip $(2))),FORCE)
 
 libc: $(LIBC)
 
@@ -287,7 +305,7 @@ check-warnings:
 # ---- ホストの C のテスト（docs/architecture.md の 6.1。要件 BSP-05、TST-01）----
 HOST_CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude
 HOST_BIOS   := tests/host/bios_test.c
-HOST_HDRS   := $(wildcard tests/host/*.h)
+HOST_HDRS   := $(call FIND_HDRS,tests/host)
 # テストごとに、試す共通の部分のソースを決める。テスト用の BIOS は、どれにもリンクする。
 HOST_SRC_tty   := kernel/tty.c kernel/klib.c
 HOST_SRC_error := kernel/error.c
@@ -300,25 +318,34 @@ HOST_SRC_program := kernel/program.c $(HOST_SRC_fs)
 HOST_NAMES     := tty error parse shell bios fs syscall program
 HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%) $(BUILD)/host/test_libc
 
+# どのテストも、組み立てたときの入力の一覧を $(INPUTS)/host/ に書き、違えば組み立て直す（上の INPUTS）。
 define HOST_TEST_RULE
-$$(BUILD)/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) $$(HEADERS) $$(HOST_HDRS) Makefile
-	@mkdir -p $$(dir $$@)
+$$(BUILD)/host/test_$(1): tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1)) \
+  $$(call STALE,$$(INPUTS)/host/test_$(1).list,tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))) \
+  $$(HEADERS) $$(HOST_HDRS) Makefile
+	@mkdir -p $$(dir $$@) $$(INPUTS)/host
+	@rm -f $$(INPUTS)/host/test_$(1).list
 	$$(HOSTCC) $$(HOST_CFLAGS) -o $$@ tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))
+	@printf '%s\n' 'tests/host/test_$(1).c $$(HOST_BIOS) $$(HOST_SRC_$(1))' > $$(INPUTS)/host/test_$(1).list
 endef
 $(foreach name,$(HOST_NAMES),$(eval $(call HOST_TEST_RULE,$(name))))
 
 # libc（docs/syscall.md の SC-30）: libc の C のソースは、ホストの C ライブラリと重ならない名前に変えて
 # （tests/host/libc_names.h を -include で先に読む）、1 つずつコンパイルする。テストは、lrx_syscall を自分で持ち、
 # エラーの文をカーネルと比べるために kernel/error.c をリンクする（テスト用の BIOS は使わない）。
-HOST_LIBC_OBJS := $(LIBC_C:%.c=$(BUILD)/host/%.o)
+HOST_LIBC_OBJS := $(sort $(LIBC_C:%.c=$(BUILD)/host/%.o))
+HOST_LIBC_IN   := tests/host/test_libc.c kernel/error.c $(HOST_LIBC_OBJS)
 
 $(HOST_LIBC_OBJS): $(BUILD)/host/%.o: %.c $(LIBC_HDRS) tests/host/libc_names.h Makefile
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOST_CFLAGS) -Ilibc/include -include tests/host/libc_names.h -c $< -o $@
 
-$(BUILD)/host/test_libc: tests/host/test_libc.c kernel/error.c $(HOST_LIBC_OBJS) $(HEADERS) $(HOST_HDRS) $(LIBC_HDRS) Makefile
-	@mkdir -p $(dir $@)
-	$(HOSTCC) $(HOST_CFLAGS) -o $@ tests/host/test_libc.c kernel/error.c $(HOST_LIBC_OBJS)
+$(BUILD)/host/test_libc: $(HOST_LIBC_IN) $(call STALE,$(INPUTS)/host/test_libc.list,$(HOST_LIBC_IN)) \
+  $(HEADERS) $(HOST_HDRS) $(LIBC_HDRS) Makefile
+	@mkdir -p $(dir $@) $(INPUTS)/host
+	@rm -f $(INPUTS)/host/test_libc.list
+	$(HOSTCC) $(HOST_CFLAGS) -o $@ $(HOST_LIBC_IN)
+	@printf '%s\n' '$(HOST_LIBC_IN)' > $(INPUTS)/host/test_libc.list
 
 test-host: $(HOST_TESTS)
 	@for t in $(HOST_TESTS); do "$$t" || exit 1; done

@@ -8,7 +8,8 @@
 // 768 B（1 KiB の 75%）を超えたら失敗にする。測った値は build/stack.txt に書く（CI の記録に残す）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
-import { Bios, O, pattern } from './bios';
+import { BUF, Bios, O, pattern } from './bios';
+import { Kernel } from './kernel';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
 const STACK_SIZE = KSTACK_END - KSTACK_START;
@@ -133,6 +134,40 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       expect(machine.spOutside, name).toBe(0);
     }
     expect(handle).toBe(0);
+  });
+
+  it('カーネルのファイルの API（入力待ちの SP から直接呼ぶ。docs/syscall.md の 9 章）', () => {
+    const machine = tracked();
+    const k = new Kernel(machine);
+    const fs = machine.fs;
+    if (fs === undefined) {
+      throw new Error('no HostFS');
+    }
+    expect(fs.writeFile('/f', pattern(600)).ok).toBe(true);
+    machine.poke(BUF, pattern(512));
+    // いちばん長いパス（カレントディレクトリ 125 バイトからの相対パス。結果は 127 バイト）
+    const deep = `/${'a'.repeat(63)}/${'b'.repeat(60)}`;
+    let fd = -1;
+    const scenes: readonly (readonly [string, () => void])[] = [
+      ['k_mkdir (2 levels)', () => { k.mkdir(`/${'a'.repeat(63)}`); k.mkdir(deep); }],
+      ['k_open (relative, 127-byte result)', () => { k.setCwd(deep); fd = k.open('c', O.WRITE | O.CREATE); }],
+      ['k_write (file, 512 B)', () => void k.write(fd, 512)],
+      ['k_close (file)', () => void k.close(fd)],
+      ['k_open + k_read (file, 512 B)', () => { k.setCwd('/'); fd = k.open('f', O.READ); k.read(fd, 512); k.close(fd); }],
+      ['k_write (tty, FD 1)', () => { machine.poke(BUF, [0x6F, 0x6B, 0x0A]); k.write(1, 3); }],
+      ['k_stat (HostFS, /dev, /)', () => { k.stat('/f'); k.stat('/dev/tty'); k.stat('/'); }],
+      ['k_opendir + k_readdir (HostFS)', () => { fd = k.opendir('/'); k.readdir(fd); k.closedir(fd); }],
+      ['k_opendir + k_readdir (/dev)', () => { fd = k.opendir('/dev'); k.readdir(fd); k.closedir(fd); }],
+      ['k_unlink', () => void k.unlink('/f')],
+      ['k_open (/dev error table)', () => void k.open('/dev/foo/x', O.READ)],
+    ];
+    for (const [name, action] of scenes) {
+      const used = measure(name, machine, action);
+      expect(used, name).toBeGreaterThan(0);
+      expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      expect(machine.spOutside, name).toBe(0);
+    }
+    expect(fs.handles()).toEqual([]);
   });
 
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {

@@ -1,6 +1,6 @@
 # BIOS / BSP 仕様
 
-版 0.9（Phase 2 Step 2: `bios_fs_*` と転送の実装）　2026-12-20
+版 0.10（Phase 2 Step 3: テスト用の BIOS のファイル）　2026-12-20
 
 ## 0. この文書について
 
@@ -47,9 +47,11 @@ BIOS  ├─ boards/z80-lens/  コンソール・LED・DIP・HostFS（ポート�
 
 ## 2. 型と定数
 
-（`include/lrexos/bios.h`。エラー番号は `include/lrexos/errno.h`）
+（`include/lrexos/bios.h`。エラー番号は `include/lrexos/errno.h`、結果の構造体の型は `include/lrexos/types.h`）
 
 ```c
+#include <lrexos/types.h>
+
 /* ファイルとディレクトリの種類（HostFS の値と同じ） */
 #define BIOS_TYPE_FILE 1
 #define BIOS_TYPE_DIR  2
@@ -65,16 +67,9 @@ BIOS  ├─ boards/z80-lens/  コンソール・LED・DIP・HostFS（ポート�
 #define BIOS_PATH_MAX 127  /* パスの最大のバイト数（NUL を除く） */
 #define BIOS_IO_MAX   32767 /* read / write の 1 回の最大の長さ */
 
-typedef struct {
-    uint8_t  type;  /* BIOS_TYPE_FILE か BIOS_TYPE_DIR */
-    uint32_t size;  /* バイト数。ディレクトリは 0 */
-} bios_stat_t;
-
-typedef struct {
-    uint8_t  type;
-    uint32_t size;
-    char     name[BIOS_NAME_MAX + 1]; /* NUL で終わる */
-} bios_dirent_t;
+/* stat と readdir の結果は、LrexOS の構造体（syscall.md 2.3）と同じ型（BD-09） */
+typedef lrx_stat_t   bios_stat_t;   /* type は BIOS_TYPE_FILE か BIOS_TYPE_DIR。size はディレクトリなら 0 */
+typedef lrx_dirent_t bios_dirent_t; /* 上と同じ 2 つと、NUL で終わる name（最大 BIOS_NAME_MAX バイト） */
 
 typedef struct {
     const char *board;      /* 例: "Z80-Lens"（起動の表示の Platform） */
@@ -85,6 +80,8 @@ typedef struct {
 } bios_info_t;
 ```
 
+- **BD-09** `stat` と `readdir` の結果の構造体は、LrexOS の構造体（`lrx_stat_t`・`lrx_dirent_t`。`syscall.md` 2.3）と同じ型にする（Phase 2 Step 3 で決めた）。メンバーの並びと値（種類の 1・2）は、もともと同じである。カーネルは、結果の場所（Phase 3 からは、アプリが渡した場所）を、写さずにそのまま BIOS に渡す。BIOS は、成功したときだけ結果を書く（6.3）。
+  - 理由: 写すための作業の構造体（最大 69 B）と、写すコードが要らない（写していた試しの `fs/fs.c` は、`/` の `stat` を含めて SDCC で 286 B だった。実測）。
 - **BD-02** 種類と `mode` の値は、HostFS のプロトコルの値と同じにする（BIOS が値を変えずに渡せる）。アプリに見せる `open` のフラグと `stat` の種類の値は `syscall.md` が決める（同じ値にすることを勧める）。`/dev` のデバイスの種類は BIOS には無い（カーネルのデバイス表が答える）。
 - `BIOS_NAME_MAX`・`BIOS_PATH_MAX` は要件 FS-02 の値、`BIOS_IO_MAX` は要件 SYS-04 の値と同じにする。値の正本は要件で、ヘッダの間でずれないことをホストのテストで確かめる。
 
@@ -293,6 +290,12 @@ int16_t bios_fs_rmdir(const char *path);
 | 接続 | `bios_fs_connect` が、テストが決めた結果（接続できた・無い・版が合わない）と版を返す。既定は「無い」 |
 | 再起動・停止 | テストへ戻る（`longjmp`）。戻った理由（入力を待ち続けた・再起動・停止）を、`setjmp` の値で区別できる |
 
+- ファイルの部分（Phase 2 で足した）:
+  - 中身: ルートと、空の `/dev` から始まる（Z80-Lens のテストの初期 FS と同じ）。ファイルとディレクトリは合わせて 32 個、1 つのファイルは 2,048 バイト、ハンドルは 16 個まで。テストは、ファイルとディレクトリをホストの側から作り、中身とハンドルの数を読める。
+  - 操作: `bios_fs_open`（モードの 5 ビット。同じファイルは「読むだけをいくつか」か「書くのを 1 つ」。要件 FS-09）・`close`・`read`・`write`（位置から。`O_APPEND` は末尾から）・`stat`・`unlink`・`mkdir`・`opendir`（開いた時点の一覧を、名前のバイト順で）・`readdir`・`closedir`。`seek`・`rename`・`rmdir` は `-ENOSYS`。
+  - 接続: `bios_test_set_storage` で決めた結果が負（既定）なら、ファイルの関数は、どれも `-EIO` を返す（Z80-Lens 用の BIOS が、接続できていないときと同じ）。
+  - 仕掛け: ①決めたコマンドの、決めた回数の後の 1 回に、決めた結果を返す（中身もハンドルも変えない。CLOSE で返させると、ハンドルが残る）。②1 回の `read`・`write` で動かす長さの上限（短い読み書き）。③FS の全体で書けるバイト数の上限（超える分は短い書き込み、1 バイトも書けなければ `-ENOSPC`）。
+  - 記録: コマンドごとの呼ばれた回数（`/dev` のパスが HostFS に渡らないことを確かめる）と、開いているハンドルの数。
 - テスト用のファイルの部分は、HostFS の完全な写しにはしない。HostFS そのものの動きは Z80-Lens のテストが、BIOS と HostFS の組み合わせは Z80 の実行テストが確かめる（architecture.md 6.1）。ホストのテストは、カーネルが BIOS の戻り値を正しく扱うこと（短い読み書き、エラーの伝わり方、後始末）を確かめる。
 
 ## 9. テストの観点
@@ -325,6 +328,7 @@ int16_t bios_fs_rmdir(const char *path);
 | BD-06 | STAT と READDIR の記録を 2 回に分けて読み、名前は行き先へ直接読む | 68 バイトの作業用のバッファを持たず、OS のスタックと変数を小さく保つ |
 | BD-07 | 分けた転送の途中で失敗したら、それまでの合計が 1 以上なら合計を返す | 書けた長さを失わない（要件 FS-06、SYS-04） |
 | BD-08 | `seek`・`rename`・`rmdir` は宣言し、`-ENOSYS` を返すだけにする | 要件 BSP-02。後の版で API の形を変えずに中身を足せる |
+| BD-09 | `stat` と `readdir` の結果の構造体を、LrexOS の構造体と同じ型にする | カーネルが結果を写さずに済み、コードとスタックが小さい |
 
 ## 変更履歴
 
@@ -339,3 +343,4 @@ int16_t bios_fs_rmdir(const char *path);
 | 0.7 | 2026-12-19 | 試作のフォルダーを消したことに合わせて、試作のパスに注を足した（9 章）。API は変えていない |
 | 0.8 | 2026-12-19 | Phase 1 のコードレビュー（architecture.md 付録 B.10）の指摘を反映した。接続で版 0 を読んだときの答えを書いた（6.2）。テストの観点に、版 0 のデバイスを足した（9 章）。API は変えていない |
 | 0.9 | 2026-12-20 | Phase 2 Step 2 で、`bios_fs_*` の全体と `hostfs_xfer.s` を実装した（7 章。`hostfs_xfer.s` の 1 回の長さは 0〜256、`hostfs.c` の中の分け方）。Z80 の BIOS のテストは、OS のイメージの `bios_*` をテストから直接呼ぶ形にした（9 章。試作は試験用のプログラムを作っていた）。「HostFS が無い」ボードの書き方を直した（9 章）。API は変えていない |
+| 0.10 | 2026-12-20 | Phase 2 Step 3 で、`bios_stat_t`・`bios_dirent_t` を、LrexOS の構造体（`include/lrexos/types.h`）と同じ型にした（2 章、BD-09。並びと値は変わらない）。テスト用の BIOS にファイルの部分を足した（8 章。中身の大きさ、操作、接続、仕掛け、記録） |

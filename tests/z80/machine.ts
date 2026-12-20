@@ -114,6 +114,13 @@ export interface CallArgs {
   readonly stack?: readonly (readonly number[])[];
 }
 
+export interface CallOptions {
+  /** 戻るまでの T ステートの上限（既定は 50,000,000）。 */
+  readonly limit?: number;
+  /** コンソールへの出力を許す（tty へ書く関数を確かめるとき）。既定は、出力したら失敗にする。 */
+  readonly console?: boolean;
+}
+
 export interface CallResult {
   readonly a: number;
   readonly de: number;
@@ -122,6 +129,8 @@ export interface CallResult {
   readonly value: number;
   /** 呼んでから戻るまでの T ステート。 */
   readonly tStates: number;
+  /** 関数がコンソールへ出した文字（options.console のときだけ、空でないことがある）。 */
+  readonly output: string;
 }
 
 export class LrexMachine {
@@ -231,9 +240,11 @@ export class LrexMachine {
    * 引数は args の置き場所に置き、スタックは待っている OS の SP の下を使う。戻り先は CALL_RETURN。
    * 戻ったら、SP が呼ぶ前の位置（スタックの引数を取り除いた位置）であることを確かめ、CPU のレジスタを
    * 呼ぶ前の状態に戻す（OS は入力を待ち続ける）。メモリと HostFS の変化は残る。
-   * 関数が何かを出力したり、止まったり、limit の T ステートで戻らなかったりしたら、失敗にする。
+   * 関数が出力したり（options.console のときを除く）、止まったり、limit の T ステートで戻らなかったりしたら、
+   * 失敗にする。
    */
-  call(name: string, args: CallArgs = {}, limit = 50_000_000): CallResult {
+  call(name: string, args: CallArgs = {}, options: CallOptions = {}): CallResult {
+    const limit = options.limit ?? 50_000_000;
     const cpu = this.board.cpu;
     if (cpu.pc !== this.waitAddress) {
       throw new Error(`call(${name}) needs the OS to be waiting for input`);
@@ -282,9 +293,10 @@ export class LrexMachine {
         throw new Error(`${name} halted; output so far: ${JSON.stringify(text)}`);
       }
     }
-    if (text !== '') {
+    if (text !== '' && options.console !== true) {
       throw new Error(`${name} wrote to the console: ${JSON.stringify(text)}`);
     }
+    this.output += text;
     const state = cpu.getState();
     if (state.SP !== saved.SP) {
       throw new Error(
@@ -299,6 +311,7 @@ export class LrexMachine {
       hl: (state.H << 8) | state.L,
       value: result >= 0x8000 ? result - 0x10000 : result,
       tStates,
+      output: text,
     };
   }
 

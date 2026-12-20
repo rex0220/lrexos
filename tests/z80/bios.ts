@@ -51,7 +51,7 @@ export function pattern(length: number, seed = 0): Uint8Array {
   return Uint8Array.from({ length }, (_, index) => (index * 7 + seed * 13 + (index >> 8)) & 0xFF);
 }
 
-function le16(value: number): number[] {
+export function le16(value: number): number[] {
   return [value & 0xFF, (value >> 8) & 0xFF];
 }
 

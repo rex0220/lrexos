@@ -13,6 +13,8 @@
 
 #include <stdint.h>
 
+#include <lrexos/types.h>
+
 /* ファイルとディレクトリの種類（HostFS の値と同じ） */
 #define BIOS_TYPE_FILE 1
 #define BIOS_TYPE_DIR  2
@@ -28,16 +30,9 @@
 #define BIOS_PATH_MAX 127   /* パスの最大のバイト数（NUL を除く） */
 #define BIOS_IO_MAX   32767 /* read / write の 1 回の最大の長さ */
 
-typedef struct {
-    uint8_t  type; /* BIOS_TYPE_FILE か BIOS_TYPE_DIR */
-    uint32_t size; /* バイト数。ディレクトリは 0 */
-} bios_stat_t;
-
-typedef struct {
-    uint8_t  type;
-    uint32_t size;
-    char     name[BIOS_NAME_MAX + 1]; /* NUL で終わる */
-} bios_dirent_t;
+/* stat と readdir の結果は、LrexOS の構造体（docs/syscall.md の 2.3）と同じ型（BD-09） */
+typedef lrx_stat_t   bios_stat_t;   /* type は BIOS_TYPE_FILE か BIOS_TYPE_DIR。size はディレクトリなら 0 */
+typedef lrx_dirent_t bios_dirent_t; /* 上と同じ 2 つと、NUL で終わる name（最大 BIOS_NAME_MAX バイト） */
 
 typedef struct {
     const char *board;      /* 例: "Z80-Lens"（起動の表示の Platform） */

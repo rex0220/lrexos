@@ -1,0 +1,270 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * FD の表と、ファイルの API（k_*）（docs/syscall.md の 1.6・3 章・9 章、docs/architecture.md の 4.1・4.2）。
+ *
+ * - k_* の意味と誤りの順は、システムコールの各表から「番地」の行を除いたもの（SC-02）。
+ * - パスは、まず path_resolve で、カレントディレクトリから静的なバッファ（path_buf）へ解決する（AD-25）。
+ *   `/dev` とその中はデバイス表（device.c）が答え、`/` の stat はここで答え、ほかは HostFS（bios_fs_*）に渡す。
+ * - stat と readdir の結果の場所は、写さずにそのまま BIOS に渡す（docs/bios.md の BD-09）。
+ * - FD の誤りは、すべて EBADF（SC-03）。close と closedir は、FD の検査を通ったら必ず FD を空ける（SC-17）。
+ */
+#include <stddef.h>
+
+#include <lrexos/bios.h>
+#include <lrexos/errno.h>
+#include <lrexos/types.h>
+
+#include "kernel.h"
+
+/* FD の種類（ビット。fd_get で、受け付ける種類をまとめて渡す）。0 は空き。 */
+#define FD_FREE   0x00u
+#define FD_FILE   0x01u /* HostFS のファイル */
+#define FD_DIR    0x02u /* HostFS のディレクトリ */
+#define FD_DEVICE 0x04u /* `/dev` のデバイス（tty を含む） */
+#define FD_DEVDIR 0x08u /* `/dev` の一覧 */
+
+#define RW (O_READ | O_WRITE)
+
+typedef struct {
+    uint8_t kind;  /* FD_* */
+    uint8_t mode;  /* O_READ・O_WRITE（ディレクトリと一覧は 0） */
+    uint8_t value; /* ファイル・ディレクトリは HostFS のハンドル、デバイスは番号、一覧は次に返す番号（0〜4） */
+} fd_entry_t;
+
+static fd_entry_t fds[LRX_FD_MAX];
+
+static void fd_set(uint8_t fd, uint8_t kind, uint8_t mode, uint8_t value)
+{
+    fds[fd].kind = kind;
+    fds[fd].mode = mode;
+    fds[fd].value = value;
+}
+
+void k_fd_init(void)
+{
+    uint8_t fd;
+    for (fd = 3; fd < LRX_FD_MAX; fd++) {
+        fds[fd].kind = FD_FREE;
+    }
+    fd_set(0, FD_DEVICE, O_READ, DEV_TTY);
+    fd_set(1, FD_DEVICE, O_WRITE, DEV_TTY);
+    fd_set(2, FD_DEVICE, O_WRITE, DEV_TTY);
+    path_cwd[0] = '/';
+    path_cwd[1] = 0;
+}
+
+/* 空いている最小の FD。無ければ -EMFILE。 */
+static int16_t fd_alloc(void)
+{
+    uint8_t fd;
+    for (fd = 0; fd < LRX_FD_MAX; fd++) {
+        if (fds[fd].kind == FD_FREE) {
+            return fd;
+        }
+    }
+    return -EMFILE;
+}
+
+/* fd が開いていて、種類が kinds のどれかで、向き need を持つなら、その項目。違えば NULL（SC-03）。 */
+static fd_entry_t *fd_get(uint16_t fd, uint8_t kinds, uint8_t need)
+{
+    fd_entry_t *entry;
+    if (fd >= LRX_FD_MAX) {
+        return NULL;
+    }
+    entry = &fds[fd];
+    if ((entry->kind & kinds) == 0 || (entry->mode & need) != need) {
+        return NULL;
+    }
+    return entry;
+}
+
+/* close と closedir: FD の検査を通ったら、下の層の結果によらず FD を空ける（SC-17）。 */
+static int16_t fd_release(uint16_t fd, uint8_t kinds)
+{
+    fd_entry_t *entry = fd_get(fd, kinds, 0);
+    uint8_t     kind;
+    if (entry == NULL) {
+        return -EBADF;
+    }
+    kind = entry->kind;
+    entry->kind = FD_FREE;
+    if (kind == FD_FILE) {
+        return bios_fs_close(entry->value);
+    }
+    if (kind == FD_DIR) {
+        return bios_fs_closedir(entry->value);
+    }
+    return 0; /* tty・/dev/null・/dev の一覧（/dev/led の確定は Phase 4） */
+}
+
+/* read と write（3.4・3.5 の表の順）。need は O_READ か O_WRITE。 */
+static int16_t fd_io(uint8_t need, uint16_t fd, uint8_t *buf, uint16_t len)
+{
+    fd_entry_t *entry = fd_get(fd, FD_FILE | FD_DEVICE, need);
+    if (entry == NULL) {
+        return -EBADF;
+    }
+    if (len > LRX_IO_MAX) {
+        return -EINVAL;
+    }
+    if (len == 0) {
+        return 0; /* 何も読み書きせず、状態を進めない（SC-04） */
+    }
+    if (entry->kind == FD_FILE) {
+        return need == O_READ ? bios_fs_read(entry->value, buf, len) : bios_fs_write(entry->value, buf, len);
+    }
+    return need == O_READ ? dev_read(entry->value, buf, len) : dev_write(entry->value, buf, len);
+}
+
+/* パスを path_buf へ解決し、`/dev` の表（op の列）の答えを返す（0 は `/dev` の外）。 */
+static int16_t path_check(uint8_t op, const char *path)
+{
+    int16_t result = path_resolve(path);
+    if (result < 0) {
+        return result;
+    }
+    return dev_path(op);
+}
+
+int16_t k_open(const char *path, uint16_t flags)
+{
+    int16_t result;
+    int16_t fd;
+    uint8_t kind;
+
+    result = path_resolve(path);
+    if (result < 0) {
+        return result;
+    }
+    if ((flags & ~0x1Fu) != 0 || (flags & RW) == 0 ||
+        ((flags & (O_CREATE | O_TRUNC | O_APPEND)) != 0 && (flags & O_WRITE) == 0)) {
+        return -EINVAL;
+    }
+    fd = fd_alloc(); /* 名前を探す前に確かめる（HostFS にファイルだけが作られることが無い） */
+    if (fd < 0) {
+        return fd;
+    }
+    result = dev_path((flags & O_CREATE) != 0 ? DEV_OP_CREATE : DEV_OP_OPEN);
+    if (result < 0) {
+        return result;
+    }
+    if (result != 0) { /* DEV_PATH_DEVICE + 番号（open では、`/dev` そのものは EISDIR） */
+        result -= DEV_PATH_DEVICE;
+        if ((flags & RW & ~dev_modes((uint8_t)result)) != 0) {
+            return -EINVAL; /* デバイスに無い向き（SC-07）。作る・空にする・追記のフラグは無視する */
+        }
+        kind = FD_DEVICE;
+    } else {
+        result = bios_fs_open(path_buf, (uint8_t)flags);
+        if (result < 0) {
+            return result;
+        }
+        kind = FD_FILE;
+    }
+    fd_set((uint8_t)fd, kind, (uint8_t)(flags & RW), (uint8_t)result);
+    return fd;
+}
+
+int16_t k_close(uint16_t fd)
+{
+    return fd_release(fd, FD_FILE | FD_DEVICE);
+}
+
+int16_t k_read(uint16_t fd, uint8_t *buf, uint16_t len)
+{
+    return fd_io(O_READ, fd, buf, len);
+}
+
+int16_t k_write(uint16_t fd, const uint8_t *buf, uint16_t len)
+{
+    return fd_io(O_WRITE, fd, (uint8_t *)buf, len); /* 書く道は buf を書き換えない */
+}
+
+int16_t k_stat(const char *path, lrx_stat_t *st)
+{
+    int16_t result = path_check(DEV_OP_STAT, path);
+    if (result < 0) {
+        return result;
+    }
+    if (result == 0) {
+        if (path_buf[1] != 0) {
+            return bios_fs_stat(path_buf, st); /* 失敗したときは *st を変えない */
+        }
+        result = DEV_PATH_DIR; /* ルートは、HostFS に聞かない（SC-06） */
+    }
+    st->type = result == DEV_PATH_DIR ? LRX_TYPE_DIR : LRX_TYPE_DEV;
+    st->size = 0;
+    return 0;
+}
+
+/* unlink と mkdir: `/dev` の中は、4.1 の表のとおりにどれもエラー（DEV_PATH_* を返すますが無い）。 */
+int16_t k_unlink(const char *path)
+{
+    int16_t result = path_check(DEV_OP_UNLINK, path);
+    if (result != 0) {
+        return result;
+    }
+    return bios_fs_unlink(path_buf);
+}
+
+int16_t k_mkdir(const char *path)
+{
+    int16_t result = path_check(DEV_OP_MKDIR, path);
+    if (result != 0) {
+        return result;
+    }
+    return bios_fs_mkdir(path_buf);
+}
+
+int16_t k_opendir(const char *path)
+{
+    int16_t result;
+    int16_t fd;
+    uint8_t kind = FD_DEVDIR;
+
+    fd = path_resolve(path);
+    if (fd < 0) {
+        return fd;
+    }
+    fd = fd_alloc();
+    if (fd < 0) {
+        return fd;
+    }
+    result = dev_path(DEV_OP_OPENDIR);
+    if (result < 0) {
+        return result;
+    }
+    if (result == 0) {
+        result = bios_fs_opendir(path_buf);
+        if (result < 0) {
+            return result;
+        }
+        kind = FD_DIR;
+    } else {
+        result = 0; /* `/dev` の一覧。次に返す番号は 0。HostFS のハンドルを使わない */
+    }
+    fd_set((uint8_t)fd, kind, 0, (uint8_t)result);
+    return fd;
+}
+
+int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent)
+{
+    fd_entry_t *entry = fd_get(fd, FD_DIR | FD_DEVDIR, 0);
+    if (entry == NULL) {
+        return -EBADF;
+    }
+    if (entry->kind == FD_DIR) {
+        return bios_fs_readdir(entry->value, ent);
+    }
+    if (entry->value >= DEV_COUNT) {
+        return 0; /* 一覧の終わり（その後も 0） */
+    }
+    dev_entry(entry->value++, ent);
+    return 1;
+}
+
+int16_t k_closedir(uint16_t fd)
+{
+    return fd_release(fd, FD_DIR | FD_DEVDIR);
+}

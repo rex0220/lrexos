@@ -53,6 +53,50 @@ void bios_test_set_dip(uint8_t value);
 /* bios_fs_connect の答えを決める（既定は、HostFS が無い: -EIO と版 0）。 */
 void bios_test_set_storage(int16_t status, uint16_t version);
 
+/* ---- ファイル（メモリの上の小さな FS。docs/bios.md の 8 章）---- */
+/*
+ * bios_test_reset の後は、ルートと空の /dev だけがある。ファイルの関数は、bios_test_set_storage で決めた結果が
+ * 負（既定）なら、どれも -EIO を返す（接続できていない）。
+ */
+#define BIOS_TEST_FS_NODES    32   /* ファイルとディレクトリの数（ルートを含む） */
+#define BIOS_TEST_FS_FILE_MAX 2048 /* 1 つのファイルの大きさ */
+#define BIOS_TEST_FS_HANDLES  16
+
+/* コマンドの番号（呼ばれた回数と、仕掛けで使う） */
+enum {
+    BIOS_TEST_FS_OPEN,
+    BIOS_TEST_FS_CLOSE,
+    BIOS_TEST_FS_READ,
+    BIOS_TEST_FS_WRITE,
+    BIOS_TEST_FS_STAT,
+    BIOS_TEST_FS_UNLINK,
+    BIOS_TEST_FS_MKDIR,
+    BIOS_TEST_FS_OPENDIR,
+    BIOS_TEST_FS_READDIR,
+    BIOS_TEST_FS_CLOSEDIR,
+    BIOS_TEST_FS_COMMANDS
+};
+
+/* ホストの側から、ファイル（中身を置き換える）とディレクトリを作る。親が無いなどで作れなければ、テストを止める。 */
+void bios_test_fs_put(const char *path, const void *data, size_t length);
+void bios_test_fs_mkdir(const char *path);
+/* ファイルの中身と長さ。無ければ NULL。 */
+const unsigned char *bios_test_fs_get(const char *path, size_t *length);
+/* 種類（BIOS_TYPE_FILE・BIOS_TYPE_DIR）。無ければ 0。 */
+int bios_test_fs_type(const char *path);
+/* 開いているハンドル（ファイルとディレクトリ）の数。 */
+int bios_test_fs_open_handles(void);
+/* コマンドが呼ばれた回数（接続していないときと、エラーを返したときも数える）と、その合計。 */
+int bios_test_fs_calls(int command);
+int bios_test_fs_total_calls(void);
+
+/* 仕掛け①: command が、これから skip 回は普通に動き、その次の 1 回は、何もせずに result を返す。 */
+void bios_test_fs_inject(int command, int skip, int16_t result);
+/* 仕掛け②: 1 回の read・write で動かす長さの上限（0 は上限なし。既定）。 */
+void bios_test_fs_set_chunk(size_t max);
+/* 仕掛け③: FS の全体で、ファイルの中身が使えるバイト数（既定は、事実上の上限なし）。 */
+void bios_test_fs_set_capacity(size_t bytes);
+
 /*
  * OS からテストへ戻る場所。戻らない関数（入力を待ち続ける繰り返し、bios_reboot、bios_halt）から、
  * longjmp で戻る。setjmp の値で、何が起きたかが分かる。

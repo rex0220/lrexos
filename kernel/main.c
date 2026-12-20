@@ -61,6 +61,7 @@ void kmain(void)
     /* 起動のたびに HostFS へ RESET を送り、版を確かめる。無くても、合わなくても、シェルは起動する。 */
     storage_status = bios_fs_connect(&fs_version);
     tty_init();
+    k_fd_init(); /* FD 0〜2 を /dev/tty に、カレントディレクトリを / に */
     banner(fs_version);
     shell_run();
 }

@@ -49,12 +49,13 @@ OS_DATA_LOC := 0xF000
 ARCH_ASM   := arch/z80/head.s arch/z80/helpers.s
 BOARD_ASM  := boards/z80-lens/hostfs_xfer.s
 BOARD_C    := boards/z80-lens/console.c boards/z80-lens/devices.c boards/z80-lens/hostfs.c
-KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c
+KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c kernel/fd.c kernel/device.c
+FS_C       := fs/path.c
 SHELL_C    := shell/shell.c shell/parse.c shell/builtins.c
-COMMON_C   := $(KERNEL_C) $(SHELL_C)
+COMMON_C   := $(KERNEL_C) $(FS_C) $(SHELL_C)
 
 GENERATED_H := include/lrexos/version.h
-HEADERS     := $(wildcard include/lrexos/*.h kernel/*.h shell/*.h boards/z80-lens/*.h) $(GENERATED_H)
+HEADERS     := $(wildcard include/lrexos/*.h kernel/*.h fs/*.h shell/*.h boards/z80-lens/*.h) $(GENERATED_H)
 
 KERNEL_OBJS := $(ARCH_ASM:%.s=$(OBJ)/%.rel) $(BOARD_ASM:%.s=$(OBJ)/%.rel) $(BOARD_C:%.c=$(OBJ)/%.rel) \
                $(COMMON_C:%.c=$(OBJ)/%.rel)
@@ -157,7 +158,8 @@ HOST_SRC_error := kernel/error.c
 HOST_SRC_parse := shell/parse.c
 HOST_SRC_shell := $(COMMON_C)
 HOST_SRC_bios  :=
-HOST_NAMES     := tty error parse shell bios
+HOST_SRC_fs    := fs/path.c kernel/fd.c kernel/device.c kernel/tty.c kernel/klib.c
+HOST_NAMES     := tty error parse shell bios fs
 HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%)
 
 define HOST_TEST_RULE

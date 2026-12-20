@@ -10,9 +10,12 @@
 
 #include <stdint.h>
 
+#include <lrexos/types.h>
+
 /* ---- 資源の上限（要件 MEM-05）---- */
-#define K_LINE_MAX 127 /* コマンド行と、tty の 1 行の文字数（改行と NUL を除く） */
-#define K_ARG_MAX  16  /* 引数の数（コマンド名を含む） */
+#define K_LINE_MAX  127                /* コマンド行と、tty の 1 行の文字数（改行と NUL を除く） */
+#define K_ARG_MAX   16                 /* 引数の数（コマンド名を含む） */
+#define K_PATH_SIZE (LRX_PATH_MAX + 1) /* パスのバッファの大きさ（NUL を含む） */
 
 /* ---- 小さな関数（kernel/klib.c）---- */
 uint16_t k_strlen(const char *s);
@@ -47,6 +50,66 @@ int16_t tty_read_line(char *buf);
 void tty_discard(void);
 /* Ctrl-C の後始末: Break と受信の文字を捨て、行のバッファと CR の印を消し、コンソールに ^C と改行を出す。 */
 void tty_interrupt(void);
+
+/* ---- パスの解決（fs/path.c。docs/syscall.md の 1.5、docs/architecture.md の AD-25）---- */
+extern char path_cwd[K_PATH_SIZE]; /* カレントディレクトリ（正規化した絶対パス。ルートは "/"） */
+extern char path_buf[K_PATH_SIZE]; /* path_resolve の結果 */
+/*
+ * path を path_cwd から解決し、正規化した絶対パスを path_buf に書いて、その長さ（1〜127）を返す。
+ * 誤りは -ENOENT・-EINVAL・-ENAMETOOLONG（path_buf の中身は決まらない）。
+ */
+int16_t path_resolve(const char *path);
+
+/* ---- `/dev`（kernel/device.c。docs/syscall.md の 4 章）---- */
+/* デバイスの番号（一覧の順） */
+#define DEV_DIP   0
+#define DEV_LED   1
+#define DEV_NULL  2
+#define DEV_TTY   3
+#define DEV_COUNT 4
+
+/* dev_path の操作（4.1 の表の列。open は、O_CREATE の有無で分ける） */
+#define DEV_OP_OPEN    0
+#define DEV_OP_CREATE  1
+#define DEV_OP_STAT    2
+#define DEV_OP_UNLINK  3
+#define DEV_OP_MKDIR   4
+#define DEV_OP_OPENDIR 5
+#define DEV_OPS        6
+
+/* dev_path の、エラーでない戻り値 */
+#define DEV_PATH_DIR    1 /* `/dev` そのもの */
+#define DEV_PATH_DEVICE 2 /* `/dev/<デバイス>`。DEV_PATH_DEVICE + デバイスの番号を返す */
+/*
+ * path_buf（正規化した絶対パス）が `/dev` の中なら、操作 op への 4.1 の表の答え（負のエラー番号か DEV_PATH_*）を
+ * 返す。`/dev` の外なら 0（HostFS に渡す）。
+ */
+int16_t dev_path(uint8_t op);
+/* デバイスが受け付ける向き（O_READ・O_WRITE。SC-07） */
+uint8_t dev_modes(uint8_t device);
+/* `/dev` の一覧の 1 件（種類はデバイス、大きさは 0） */
+void    dev_entry(uint8_t device, lrx_dirent_t *ent);
+/* デバイスの読み書き（len は 1〜32,767。tty と /dev/null。/dev/led・/dev/dip は Phase 4 まで -ENOSYS） */
+int16_t dev_read(uint8_t device, uint8_t *buf, uint16_t len);
+int16_t dev_write(uint8_t device, const uint8_t *buf, uint16_t len);
+
+/* ---- FD とファイルの API（kernel/fd.c。docs/syscall.md の 1.6・3 章・9 章）---- */
+/*
+ * k_* の意味と誤りの順は、システムコールの各表から「番地」の行を除いたもの。シェルが直接呼ぶ（要件 SH-01）。
+ * FD とフラグは符号なしの 16 ビットで受ける（SC-03 の「8 以上」）。戻り値は、0 以上が成功、負がエラー番号。
+ */
+/* FD 0 を読むための tty、1・2 を書くための tty にし、ほかを空ける。カレントディレクトリを / にする。 */
+void    k_fd_init(void);
+int16_t k_open(const char *path, uint16_t flags);
+int16_t k_close(uint16_t fd);
+int16_t k_read(uint16_t fd, uint8_t *buf, uint16_t len);
+int16_t k_write(uint16_t fd, const uint8_t *buf, uint16_t len);
+int16_t k_stat(const char *path, lrx_stat_t *st);
+int16_t k_unlink(const char *path);
+int16_t k_mkdir(const char *path);
+int16_t k_opendir(const char *path);
+int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent);
+int16_t k_closedir(uint16_t fd);
 
 /* ---- 起動（kernel/main.c）---- */
 void kmain(void);                                /* arch/ の起動のコードが呼ぶ。戻らない */

@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 2（v0.2.0）完了**（2026-12-20。タグ `v0.2.0`。Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）がある。システムコール・外部コマンド・リダイレクトは、まだ無い（Phase 3〜4）。次は Phase 3（v0.3.0）で、着手の時期はオーナーが決める。段階が進んだら、この行を直す。
+- **今の段階: Phase 3（v0.3.0）の途中**（2026-12-20 に着手。Phase 2 はタグ `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）で、Phase 3 では変えない。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）がある。Phase 3 は 4 つのステップで進める: ①システムコールの入口と振り分け → ②LRX・`lrx-builder`・ローダー・コマンドの探し方 → ③crt0・libc・補助関数・`hello` → ④`ls`・`cat`・初期 FS・測定・Codex のレビュー（`docs/architecture.md` の 10 章の順）。リダイレクト・パイプと残りの外部コマンドは Phase 4。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図

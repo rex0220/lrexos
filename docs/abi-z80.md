@@ -1,6 +1,6 @@
 # Z80 の ABI 仕様（ABI v1）
 
-版 0.5（Phase 1 Step 3、警告の設定の検査）　2026-12-19
+版 0.6（Phase 3 Step 1、OS の中の入口の C の宣言）　2026-12-20
 
 ## 0. この文書について
 
@@ -193,6 +193,20 @@ OS は、LRX のヘッダの入口の番地へ、次の状態で飛ぶ。
 - `program_start` が IX を積むのは、呼んだ C のコードの IX を、アプリが壊しても戻せるようにするためである。
 - `program_exit` は、渡された終了の値をそのまま返す（0〜255 の終了コードか、負のエラー番号）。終了コードを下位 8 ビットにするのは、`exit` のシステムコールでは C の側（`kernel/syscall.c`）、`RET` で戻った場合は `main_returned` である（`syscall.md` SC-05）。Ctrl-C のときは、C の側が `-EINTR` を渡す。
 
+**C の側の宣言**（`kernel/kernel.h`。`architecture.md` AD-27。Phase 3 Step 1 で決めた）
+
+| 宣言 | 中身 |
+|---|---|
+| `int16_t program_start(const program_info_t *info);` | 上の表の `program_start`。アプリが終わると、`program_exit` に渡された値を返す |
+| `void program_exit(int16_t status);` | 戻らない |
+| `int16_t syscall_dispatch(uint16_t block);` | `syscall_entry` が呼ぶ C の関数。`block` は引数のブロックの番地（HL）。戻り値は DE |
+| `extern uint8_t app_area[];` | アプリの領域（`0x0100`〜）。`syscall.s` が、番地 `0x0100` の記号 `_app_area` として置く |
+
+- `program_info_t` は、2 バイトずつの 4 つの値で、位置 0 が入口、2 が初めの SP、4 が `argc`、6 が `argv` の番地（8 バイト。2.1 のとおり詰め物は入らない）。`program_start` は、この位置で読む。
+- `syscall_dispatch` の引数は、ポインタではなく番地の値（`uint16_t`）とする。HL で受けるのは同じである（2.2）。C の側は、`app_area` を通してブロックを読む（`architecture.md` AD-27）。
+- `kernel_sp`・`user_sp` は、記号の一覧（`.noi`）に出る名前（`_kernel_sp`・`_user_sp`）にする（テストが、プログラムの後に `kernel_sp` が 0 であることを確かめる）。`syscall_entry` と `main_returned` も、グローバルな名前にして `.noi` に出す（テストが、`0x0008` の飛び先と、入口で積まれた戻り先を確かめる）。
+- `syscall_entry` が返す ENOSYS の値（38）は、`syscall.s` に数で書く（アセンブラは C のヘッダを読めない）。値が `include/lrexos/errno.h` と合うことは、Z80 の実行テストで確かめる。
+
 ## 7. SDCC の補助関数
 
 （要件 GEN-03、BLD-03）
@@ -322,3 +336,4 @@ OS は、LRX のヘッダの入口の番地へ、次の状態で飛ぶ。
 | 0.3 | 2026-12-18 | Codex 再レビュー（`architecture.md` 付録 B.7）の指摘を反映した。システムコールの後に変わらないメモリから、戻り先が積まれる 2 バイト（`CALL` を通すと 4 バイト）を除いた（5.2・5.3・10 章）。使わない `main` の引数の書き方（8.2）、失敗したリンクで前のビルドの `.lrx` も消すこと（7 章・10 章）を直した |
 | 0.4 | 2026-12-19 | Codex 再レビュー（2 回目。`architecture.md` 付録 B.8）の指摘を反映した。システムコールを呼ぶときに要るスタックの空きを、`RST` を直接実行する場合（2 バイト）と `lrx_syscall` を `CALL` する場合（4 バイト）に分けて書いた（5.3）。ABI は変えていない |
 | 0.5 | 2026-12-19 | 警告の設定を `make check-warnings` で確かめることと、OS のソースに `#pragma` を書かないことを足した（8.2）。ABI は変えていない |
+| 0.6 | 2026-12-20 | Phase 3 Step 1 で、OS の中の入口の C の宣言（`program_info_t` の並び、`syscall_dispatch` が番地の値を受けること、`app_area` の記号、`.noi` に出す名前、ENOSYS の値の書き方）を足した（6 章）。ABI は変えていない |

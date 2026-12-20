@@ -50,6 +50,9 @@ int bios_test_led_writes(void);
 /* bios_dip_read が返す値を決める（既定は 0）。 */
 void bios_test_set_dip(uint8_t value);
 
+/* bios_info の machine（uname の CPU の名前）を決める（既定は "test"）。 */
+void bios_test_set_machine(const char *machine);
+
 /* bios_fs_connect の答えを決める（既定は、HostFS が無い: -EIO と版 0）。 */
 void bios_test_set_storage(int16_t status, uint16_t version);
 
@@ -96,6 +99,32 @@ void bios_test_fs_inject(int command, int skip, int16_t result);
 void bios_test_fs_set_chunk(size_t max);
 /* 仕掛け③: FS の全体で、ファイルの中身が使えるバイト数（既定は、事実上の上限なし）。 */
 void bios_test_fs_set_capacity(size_t bytes);
+
+/*
+ * ---- プログラムの実行（docs/bios.md の 8 章。Phase 3 から）----
+ * kernel/kernel.h の app_area・program_start・program_exit の代わり（BIOS の API ではないが、ここに置く）。
+ * app_area は、0x0100〜0x9FFF の分に、ホストの構造体の大きさの違いに備えた余り（BIOS_TEST_APP_SLACK）を足した
+ * 配列。bios_test_reset が 0 で埋める。
+ */
+#define BIOS_TEST_APP_SLACK 64
+/*
+ * アプリの代わりの関数。program_start が、argc と argv の番地で呼ぶ。戻り値は main の戻り値（DE）で、
+ * program_start は、その下位 8 ビットを返す（main の RET と同じ）。program_exit が呼ばれたら、その値を返す。
+ */
+typedef uint16_t (*bios_test_app_t)(uint16_t argc, uint16_t argv);
+/* program_start が呼ぶ関数を決める（bios_test_reset の後は無い。無いまま呼ばれたら、テストを止める）。 */
+void bios_test_set_app(bios_test_app_t app);
+/* program_start が最後に受け取った値と、呼ばれた回数。 */
+typedef struct {
+    uint16_t entry;
+    uint16_t sp;
+    uint16_t argc;
+    uint16_t argv;
+    int      calls;
+} bios_test_program_t;
+const bios_test_program_t *bios_test_program(void);
+/* アプリが動いているか（program_start の中か）。 */
+int bios_test_program_running(void);
 
 /*
  * OS からテストへ戻る場所。戻らない関数（入力を待ち続ける繰り返し、bios_reboot、bios_halt）から、

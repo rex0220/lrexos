@@ -111,6 +111,38 @@ int16_t k_opendir(const char *path);
 int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent);
 int16_t k_closedir(uint16_t fd);
 
+/* ---- アプリの領域と、CPU に固有の入口（docs/architecture.md の AD-27、docs/abi-z80.md の 6 章）---- */
+#define K_APP_START 0x0100u /* アプリの領域の始まり（ABI v1。要件 MEM-01） */
+#define K_APP_END   0xA000u /* アプリの領域の終わりの次の番地 */
+/*
+ * アプリの領域のメモリ。番地 a のバイトは app_area[a - K_APP_START]。Z80 では arch/ が番地 0x0100 の記号として置き、
+ * ホストのテストでは配列。共通の部分は、整数の番地をポインタに変えず、これを通して触る。
+ * K_APP_PTR は、領域の中の番地にだけ使う。
+ */
+extern uint8_t app_area[];
+#define K_APP_PTR(address) (&app_area[(uint16_t)((address) - K_APP_START)])
+
+/* program_start に渡す、プログラムを始めるための値（並びは abi-z80.md の 6 章。2 バイトずつ） */
+typedef struct {
+    uint16_t entry; /* 入口の番地 */
+    uint16_t sp;    /* 初めの SP */
+    uint16_t argc;
+    uint16_t argv;  /* argv の配列の番地 */
+} program_info_t;
+
+/*
+ * アプリを始める（arch/）。アプリが終わると、program_exit に渡された値（0〜255 の終了コードか、負のエラー番号）を
+ * 返す。入口から RET で戻った場合は、DE の下位 8 ビット。
+ */
+int16_t program_start(const program_info_t *info);
+/* アプリを終えて、program_start を呼んだところへ戻る（arch/）。戻らない。 */
+void program_exit(int16_t status);
+/*
+ * システムコールの振り分け（kernel/syscall.c）。arch/ の RST 08h の入口が、OS のスタックに移ってから呼ぶ。
+ * block は引数のブロックの番地。戻り値は結果（DE）。exit と Ctrl-C では戻らない（program_exit）。
+ */
+int16_t syscall_dispatch(uint16_t block);
+
 /* ---- 起動（kernel/main.c）---- */
 void kmain(void);                                /* arch/ の起動のコードが呼ぶ。戻らない */
 /* 起動のときの HostFS への接続の結果。0 は接続できた。負の値はエラー番号（接続できていない）。 */

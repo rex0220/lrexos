@@ -1,0 +1,497 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * システムコールの振り分けのテスト（kernel/syscall.c）。
+ * テスト用の BIOS の app_area と program_start・program_exit の代わり（docs/bios.md の 8 章）を使う。
+ * レジスタ・スタック・番地の並びは、Z80 の実行テスト（tests/z80/syscall.test.ts）が確かめる。
+ *
+ * docs/syscall.md の 1.3（検査の順、SC-02）、1.4（番地の検査、SC-04）、3 章（各表の「番地」の行）、3.1（SC-05）、
+ * 3.12（SC-08）、6 章（SC-16）、SC-01、10 章の「番号」「検査の順」「番地」「終了コード」「Ctrl-C」。
+ * docs/abi-z80.md の AB-03（引数をすべて読んでから始める）。docs/architecture.md の 3.4、AD-27。
+ * 要件 SYS-01〜SYS-04、SYS-08、EXE-05、CON-05、ERR-05、MEM-06、TST-01。
+ */
+#include <lrexos/bios.h>
+#include <lrexos/errno.h>
+#include <lrexos/syscall.h>
+#include <lrexos/types.h>
+#include <lrexos/version.h>
+
+#include "../../kernel/kernel.h"
+#include "bios_test.h"
+#include "test.h"
+
+/* ---- 道具 ---- */
+
+#define BLOCK  0x0200u /* 引数のブロックの、ふだんの置き場所 */
+#define TEXT   0x0300u /* 文字列の置き場所 */
+#define RESULT 0x0400u /* 結果の構造体の置き場所 */
+
+/* テストの初め: テスト用の BIOS を空にし、tty と FD を起動の時の状態にする。HostFS に接続する。 */
+static void start(void)
+{
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    tty_init();
+    k_fd_init();
+}
+
+static void poke(uint16_t address, const void *bytes, size_t length)
+{
+    memcpy(K_APP_PTR(address), bytes, length);
+}
+
+/* NUL まで置く */
+static void poke_text(uint16_t address, const char *text)
+{
+    poke(address, text, strlen(text) + 1);
+}
+
+static void fill(uint16_t address, uint8_t value, size_t length)
+{
+    memset(K_APP_PTR(address), value, length);
+}
+
+/* 番地 address に引数のブロックを置く（位置 0 が番号、1・3・5 が a0・a1・a2。リトルエンディアン）。 */
+static void block_at(uint16_t address, uint8_t number, uint16_t a0, uint16_t a1, uint16_t a2)
+{
+    uint8_t bytes[LRX_SYSARGS_SIZE];
+    bytes[0] = number;
+    bytes[1] = (uint8_t)a0;
+    bytes[2] = (uint8_t)(a0 >> 8);
+    bytes[3] = (uint8_t)a1;
+    bytes[4] = (uint8_t)(a1 >> 8);
+    bytes[5] = (uint8_t)a2;
+    bytes[6] = (uint8_t)(a2 >> 8);
+    poke(address, bytes, sizeof bytes);
+}
+
+/* BLOCK にブロックを置いて呼ぶ（プログラムを終えない呼び出しに使う）。 */
+static int16_t sys(uint8_t number, uint16_t a0, uint16_t a1, uint16_t a2)
+{
+    block_at(BLOCK, number, a0, a1, a2);
+    return syscall_dispatch(BLOCK);
+}
+
+/* app_area を、番地のまま比べる。 */
+#define CHECK_MEMORY(address, expected) CHECK_BYTES(K_APP_PTR(address), sizeof(expected) - 1, expected)
+
+/* コンソールに出た分を比べる。 */
+#define CHECK_OUTPUT(expected) CHECK_BYTES(bios_test_output(), bios_test_output_length(), expected)
+
+/* ---- アプリの代わり（program_start が呼ぶ）---- */
+
+/* app_call: 1 つのシステムコールを呼び、結果を app_result に置いて、app_return を main の戻り値にする。 */
+static uint8_t  app_number;
+static uint16_t app_a0;
+static uint16_t app_a1;
+static uint16_t app_a2;
+static int16_t  app_result;
+static uint16_t app_return;
+static int      app_after; /* システムコールから戻った後の行に着いた */
+
+static uint16_t app_call(uint16_t argc, uint16_t argv)
+{
+    (void)argc;
+    (void)argv;
+    app_result = sys(app_number, app_a0, app_a1, app_a2);
+    app_after = 1;
+    return app_return;
+}
+
+/* プログラムとして、1 つのシステムコールを呼ぶ。program_start の戻り値を返す。 */
+static int16_t run_call(uint8_t number, uint16_t a0, uint16_t a1, uint16_t a2, uint16_t main_return)
+{
+    program_info_t info = {0x0100, 0x9F00, 1, 0x9F00};
+    app_number = number;
+    app_a0 = a0;
+    app_a1 = a1;
+    app_a2 = a2;
+    app_result = 0x5555;
+    app_return = main_return;
+    app_after = 0;
+    bios_test_set_app(app_call);
+    return program_start(&info);
+}
+
+/* Break を、今すぐ届ける（フラグが立った状態にする）。 */
+static void break_now(void)
+{
+    bios_test_break(0);
+    CHECK_INT(bios_console_rx_ready(), 0);
+    CHECK(bios_test_break_flag());
+}
+
+/* ---- 番号（SC-01）---- */
+
+TEST(numbers)
+{
+    int calls;
+    start();
+    calls = bios_test_fs_total_calls();
+    /* 0・13・255 は、ほかの引数が誤っていても ENOSYS（番号の検査は、番地の検査より先） */
+    CHECK_INT(sys(0, 0x0000, 0x0000, 0xFFFF), -ENOSYS);
+    CHECK_INT(sys(13, 0x0000, 0x0000, 0xFFFF), -ENOSYS);
+    CHECK_INT(sys(255, 0x0000, 0x0000, 0xFFFF), -ENOSYS);
+    CHECK_INT(bios_test_fs_total_calls(), calls);
+    CHECK_INT(bios_test_output_length(), 0);
+    /* 定義のある番号は、ENOSYS にならない（各表の結果になる） */
+    CHECK_INT(sys(LRX_SYS_OPEN, 0x0000, O_READ, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 99, 0, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_READ, 99, 0x0000, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_WRITE, 99, 0x0000, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_STAT, 0x0000, RESULT, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_UNLINK, 0x0000, 0, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_MKDIR, 0x0000, 0, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_OPENDIR, 0x0000, 0, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, RESULT, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_CLOSEDIR, 99, 0, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x0000, 0, 0), -EFAULT);
+    /* 番号の値（1.2） */
+    CHECK_INT(LRX_SYS_EXIT, 1);
+    CHECK_INT(LRX_SYS_UNAME, 12);
+    CHECK_INT(LRX_SYSARGS_SIZE, 7);
+}
+
+/* ---- 引数のブロックの範囲（1.3 の順 2）---- */
+
+TEST(block_range)
+{
+    static const uint16_t outside[] = {0x0000, 0x0001, 0x00FA, 0x00FF, 0x9FFA, 0x9FFF, 0xA000, 0xFFF9, 0xFFFF};
+    size_t index;
+    start();
+    for (index = 0; index < sizeof outside / sizeof outside[0]; index++) {
+        CHECK_INT(syscall_dispatch(outside[index]), -EFAULT);
+    }
+    /* 領域の端に収まるブロックは読める（close(99) は EBADF） */
+    block_at(0x0100, LRX_SYS_CLOSE, 99, 0, 0);
+    CHECK_INT(syscall_dispatch(0x0100), -EBADF);
+    block_at(0x9FF9, LRX_SYS_CLOSE, 99, 0, 0);
+    CHECK_INT(syscall_dispatch(0x9FF9), -EBADF);
+    /* ブロックが外なら、番号によらない（番号 0 の ENOSYS より先） */
+    block_at(0x9FF9, 0, 0, 0, 0);
+    CHECK_INT(syscall_dispatch(0x9FFA), -EFAULT);
+}
+
+/* ---- 検査の順（1.3、SC-02、ERR-05）---- */
+
+TEST(order)
+{
+    char long_name[129];
+    start();
+    /* 1.3 の例 */
+    CHECK_INT(sys(LRX_SYS_READ, 99, 0x9FF0, 40000), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READ, 99, 0x0100, 40000), -EBADF);
+    /* 番地（順 4）は、k_* の検査（順 5）より先: パスの誤りは、フラグの誤りより先 */
+    memset(long_name, 'a', 128);
+    long_name[128] = 0;
+    poke(TEXT, long_name, 128); /* NUL の無い 128 バイト */
+    poke(TEXT + 128, "", 1);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, 0xFF, 0), -ENAMETOOLONG);
+    poke_text(TEXT, "/");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, 0xFF, 0), -EINVAL);
+    /* stat: a0（パス）が a1（結果）より先 */
+    poke(TEXT, long_name, 128);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0xA000, 0), -ENAMETOOLONG);
+    poke_text(TEXT, "/");
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0xA000, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_STAT, 0x0000, 0xA000, 0), -EFAULT);
+    /* readdir・write: 結果・バッファの範囲が、FD の検査より先 */
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, 0x9FBC, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, 0x9FBB, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_WRITE, 99, 0x9FFF, 2), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 99, 0x9FFF, 1), -EBADF);
+    /* 範囲が通った後は、k_* の順（FD → 長さ） */
+    CHECK_INT(sys(LRX_SYS_WRITE, 99, 0x0100, 40000), -EBADF);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0100, 32768), -EINVAL);
+}
+
+/* ---- 範囲（1.4、SC-04）---- */
+
+TEST(ranges)
+{
+    int16_t null_fd;
+    start();
+    fill(0x0100, 'A', 1);
+    fill(0x9FFF, 'Z', 1);
+    /* 始まりと終わりの境 */
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0100, 1), 1);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x00FF, 1), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x00FF, 2), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x9FFF, 1), 1);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x9FFF, 2), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0xA000, 1), -EFAULT);
+    CHECK_OUTPUT("AZ");
+    /* p + n が 16 ビットであふれる */
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0xFFFF, 2), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0200, 0xFFFF), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x9F01, 0xFFFF), -EFAULT);
+    /* NULL */
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0000, 1), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READ, 0, 0x0000, 1), -EFAULT);
+    /* 長さ 0 では、番地を検査しない（FD の検査は行う。入力を待たない） */
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0000, 0), 0);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0xFFFF, 0), 0);
+    CHECK_INT(sys(LRX_SYS_READ, 0, 0x0000, 0), 0);
+    CHECK_INT(sys(LRX_SYS_WRITE, 99, 0x0000, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_READ, 1, 0xA000, 0), -EBADF); /* FD 1 は読むために開いていない */
+    CHECK_OUTPUT("AZ");
+    /* 領域の全体は範囲の検査を通り、長さの検査（32,767 まで）に当たる */
+    null_fd = k_open("/dev/null", O_WRITE);
+    CHECK_INT(null_fd, 3);
+    CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x0100, 0x9F00), -EINVAL);
+    CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x0100, 0x7FFF), 0x7FFF);
+    CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x2001, 0x7FFF), 0x7FFF); /* 終わりが 0x9FFF */
+    CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x2002, 0x7FFF), -EFAULT);
+}
+
+/* ---- パスの文字列（1.4）---- */
+
+TEST(paths)
+{
+    char name[129];
+    start();
+    CHECK_INT(sys(LRX_SYS_OPEN, 0x0000, O_READ, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_OPEN, 0x00FF, O_READ, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_OPEN, 0xA000, O_READ, 0), -EFAULT);
+    /* 領域の最後のバイトが NUL: 空のパス（ENOENT。番地の検査は通る） */
+    fill(0x9FFF, 0, 1);
+    CHECK_INT(sys(LRX_SYS_STAT, 0x9FFF, RESULT, 0), -ENOENT);
+    /* 領域の端で終わらない文字列 */
+    poke(0x9FFE, "ab", 2);
+    CHECK_INT(sys(LRX_SYS_STAT, 0x9FFE, RESULT, 0), -EFAULT);
+    fill(0x9F90, 'a', 0x70); /* 0x9F90〜0x9FFF に NUL が無い（128 バイトより短い） */
+    CHECK_INT(sys(LRX_SYS_STAT, 0x9F90, RESULT, 0), -EFAULT);
+    /* 128 バイトに NUL が無い → ENAMETOOLONG。127 バイトと NUL は通る */
+    memset(name, 'a', 128);
+    poke(TEXT, name, 128);
+    fill(TEXT + 128, 0, 1);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, RESULT, 0), -ENAMETOOLONG);
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), -ENAMETOOLONG);
+    CHECK_INT(sys(LRX_SYS_MKDIR, TEXT, 0, 0), -ENAMETOOLONG);
+    CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), -ENAMETOOLONG);
+    /* "/" と 62 文字と "/" と 63 文字の 127 バイト（名前は 63 バイトまで。HostFS に無い → ENOENT） */
+    name[0] = '/';
+    memset(name + 1, 'a', 62);
+    name[63] = '/';
+    memset(name + 64, 'b', 63);
+    name[127] = 0;
+    poke(TEXT, name, 128);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, RESULT, 0), -ENOENT);
+    /* パスが領域の最後の 128 バイトにちょうど収まる（NUL が 0x9FFF） */
+    poke(0x9F80, name, 128);
+    CHECK_INT(sys(LRX_SYS_STAT, 0x9F80, RESULT, 0), -ENOENT);
+}
+
+/* ---- 結果の範囲（3.6・3.10・3.12。ABI の大きさで検査する。AD-27）---- */
+
+TEST(result_ranges)
+{
+    start();
+    poke_text(TEXT, "/");
+    CHECK_INT(LRX_STAT_SIZE, 5);
+    CHECK_INT(LRX_DIRENT_SIZE, 69);
+    CHECK_INT(LRX_UTSNAME_SIZE, 48);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x9FFC, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x00FF, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, 0x9FBC, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_READDIR, 99, 0x9FBB, 0), -EBADF);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x9FD1, 0, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x00FF, 0, 0), -EFAULT);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x0000, 0, 0), -EFAULT);
+}
+
+/* ---- uname（3.12、SC-08）---- */
+
+TEST(uname)
+{
+    char expected[LRX_UTSNAME_SIZE];
+    start();
+    fill(0x9FD0, 0xAA, LRX_UTSNAME_SIZE);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x9FD0, 0, 0), 0);
+    memset(expected, 0, sizeof expected);
+    memcpy(expected, "LrexOS", 6);
+    memcpy(expected + 16, LREXOS_VERSION, strlen(LREXOS_VERSION));
+    memcpy(expected + 32, "test", 4);
+    CHECK(memcmp(K_APP_PTR(0x9FD0), expected, sizeof expected) == 0);
+    /* machine は 15 文字で切る */
+    bios_test_set_machine("abcdefghijklmnopqrstuvwxyz");
+    fill(0x9FD0, 0xAA, LRX_UTSNAME_SIZE);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x9FD0, 0, 0), 0);
+    memset(expected + 32, 0, 16);
+    memcpy(expected + 32, "abcdefghijklmno", 15);
+    CHECK(memcmp(K_APP_PTR(0x9FD0), expected, sizeof expected) == 0);
+    bios_test_set_machine("abcdefghijklmno");
+    fill(0x9FD0, 0xAA, LRX_UTSNAME_SIZE);
+    CHECK_INT(sys(LRX_SYS_UNAME, 0x9FD0, 0, 0), 0);
+    CHECK(memcmp(K_APP_PTR(0x9FD0), expected, sizeof expected) == 0);
+}
+
+/* ---- システムコールが、パスと結果の場所をそのまま k_* に渡す（9 章）---- */
+
+TEST(reaches_the_kernel)
+{
+    lrx_stat_t   st;
+    lrx_dirent_t ent;
+    start();
+    poke_text(TEXT, "/d");
+    CHECK_INT(sys(LRX_SYS_MKDIR, TEXT, 0, 0), 0);
+    CHECK_INT(bios_test_fs_type("/d"), BIOS_TYPE_DIR);
+    poke_text(TEXT, "/d/f");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0), 3);
+    poke(0x0500, "hello", 5);
+    CHECK_INT(sys(LRX_SYS_WRITE, 3, 0x0500, 5), 5);
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, RESULT, 0), 0);
+    memcpy(&st, K_APP_PTR(RESULT), sizeof st);
+    CHECK_INT(st.type, LRX_TYPE_FILE);
+    CHECK_INT(st.size, 5);
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 3);
+    fill(0x0600, 0, 8);
+    CHECK_INT(sys(LRX_SYS_READ, 3, 0x0600, 8), 5);
+    CHECK_MEMORY(0x0600, "hello\0\0\0");
+    CHECK_INT(sys(LRX_SYS_CLOSE, 3, 0, 0), 0);
+    /* 相対パスは、カレントディレクトリから */
+    strcpy(path_cwd, "/d");
+    poke_text(TEXT, ".");
+    CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, RESULT, 0), 1);
+    memcpy(&ent, K_APP_PTR(RESULT), sizeof ent);
+    CHECK(strcmp(ent.name, "f") == 0);
+    CHECK_INT(sys(LRX_SYS_READDIR, 3, RESULT, 0), 0);
+    CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
+    poke_text(TEXT, "f");
+    CHECK_INT(sys(LRX_SYS_UNLINK, TEXT, 0, 0), 0);
+    CHECK_INT(sys(LRX_SYS_STAT, TEXT, RESULT, 0), -ENOENT);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    /* tty への write */
+    poke(0x0500, "hi\n", 3);
+    CHECK_INT(sys(LRX_SYS_WRITE, 1, 0x0500, 3), 3);
+    CHECK_OUTPUT("hi\r\n");
+}
+
+/* ---- 引数は、すべて読んでから始める（AB-03）---- */
+
+TEST(block_overlaps_the_result)
+{
+    start();
+    bios_test_fs_put("/f", "ABCDEFGHIJ", 10);
+    poke_text(TEXT, "/f");
+    CHECK_INT(sys(LRX_SYS_OPEN, TEXT, O_READ, 0), 3);
+    /* read のバッファが、ブロックそのもの */
+    block_at(BLOCK, LRX_SYS_READ, 3, BLOCK, 7);
+    CHECK_INT(syscall_dispatch(BLOCK), 7);
+    CHECK_MEMORY(BLOCK, "ABCDEFG");
+    /* バッファが、ブロックの後ろ半分に重なる（a2 の場所が先に書き換わる） */
+    block_at(BLOCK, LRX_SYS_READ, 3, BLOCK + 3, 3);
+    CHECK_INT(syscall_dispatch(BLOCK), 3);
+    CHECK_MEMORY(BLOCK + 3, "HIJ");
+    /*
+     * stat の結果が、ブロックの a1・a2 に重なる（ホストの構造体は 4 バイトの整列が要るので、BLOCK + 4 に置く。
+     * 奇数の番地は、Z80 の実行テストで確かめる）
+     */
+    poke_text(BLOCK + 16, "/f");
+    block_at(BLOCK, LRX_SYS_STAT, BLOCK + 16, BLOCK + 4, 0);
+    CHECK_INT(syscall_dispatch(BLOCK), 0);
+    CHECK_INT(*K_APP_PTR(BLOCK + 4), LRX_TYPE_FILE);
+}
+
+/* ---- 終わり方（3.1、SC-05、abi-z80.md の 4.2）---- */
+
+TEST(exit_codes)
+{
+    start();
+    CHECK_INT(run_call(LRX_SYS_EXIT, 0, 0, 0, 99), 0);
+    CHECK(!app_after); /* exit は戻らない */
+    CHECK_INT(run_call(LRX_SYS_EXIT, 7, 0, 0, 99), 7);
+    CHECK_INT(run_call(LRX_SYS_EXIT, 256, 0, 0, 99), 0);
+    CHECK_INT(run_call(LRX_SYS_EXIT, 0xFFFF, 0, 0, 99), 255); /* exit(-1) */
+    CHECK_INT(run_call(LRX_SYS_EXIT, 0x1234, 0xFFFF, 0xFFFF, 99), 0x34);
+    CHECK(!bios_test_program_running());
+    /* main の戻り値（DE）の下位 8 ビット */
+    CHECK_INT(run_call(LRX_SYS_CLOSE, 99, 0, 0, 0x1234), 0x34);
+    CHECK(app_after);
+    CHECK_INT(app_result, -EBADF);
+    CHECK_INT(run_call(LRX_SYS_CLOSE, 99, 0, 0, 0x00FF), 255);
+    CHECK_INT(run_call(LRX_SYS_CLOSE, 99, 0, 0, 0x0100), 0);
+    CHECK_INT(bios_test_program()->calls, 8);
+    CHECK_INT(bios_test_output_length(), 0);
+}
+
+/* ---- Ctrl-C（6 章、SC-16）---- */
+
+TEST(break_at_the_entry)
+{
+    start();
+    /* Break が来ていると、呼ばれたシステムコールは実行せず、^C を出して -EINTR で終える */
+    break_now();
+    poke(0x0500, "x", 1);
+    CHECK_INT(run_call(LRX_SYS_WRITE, 1, 0x0500, 1, 99), -EINTR);
+    CHECK(!app_after);
+    CHECK_OUTPUT("^C\r\n");
+    CHECK(!bios_test_break_flag());
+    CHECK_INT(bios_test_cancel_count(), 1);
+    /* exit でも、終了コードではなく -EINTR */
+    bios_test_clear_output();
+    break_now();
+    CHECK_INT(run_call(LRX_SYS_EXIT, 7, 0, 0, 99), -EINTR);
+    CHECK_OUTPUT("^C\r\n");
+    /* Break は、ブロックの範囲の検査と番号の検査より先 */
+    bios_test_clear_output();
+    break_now();
+    CHECK_INT(run_call(0, 0, 0, 0, 99), -EINTR);
+    CHECK_OUTPUT("^C\r\n");
+    /* Break が無ければ、そのまま動く */
+    bios_test_clear_output();
+    CHECK_INT(run_call(LRX_SYS_WRITE, 1, 0x0500, 1, 3), 3);
+    CHECK_INT(app_result, 1);
+    CHECK_OUTPUT("x");
+    CHECK_INT(bios_test_cancel_count(), 2 + 1);
+}
+
+/* 受信の文字が、Break の時に捨てられる */
+TEST(break_discards_input)
+{
+    start();
+    bios_test_input_with_break("abc", 3);
+    CHECK_INT(bios_console_rx_ready(), 1); /* 文字と Break が届いた */
+    CHECK_INT(run_call(LRX_SYS_CLOSE, 99, 0, 0, 99), -EINTR);
+    CHECK_INT(bios_test_unread(), 0);
+    CHECK_OUTPUT("^C\r\n");
+}
+
+/* tty の入力待ちの Break: tty が後始末をし、syscall_dispatch は ^C を出し直さずに終える */
+TEST(break_while_reading)
+{
+    start();
+    bios_test_type("ab");
+    bios_test_break(0); /* 入力待ちの間に届く */
+    CHECK_INT(run_call(LRX_SYS_READ, 0, 0x0500, 10, 99), -EINTR);
+    CHECK(!app_after);
+    CHECK_OUTPUT("ab^C\r\n");
+    CHECK_INT(bios_test_cancel_count(), 1);
+    CHECK(!bios_test_break_flag());
+    /* その後のシステムコールは、ふつうに動く */
+    bios_test_clear_output();
+    bios_test_type("x\r");
+    CHECK_INT(run_call(LRX_SYS_READ, 0, 0x0500, 10, 5), 5);
+    CHECK_INT(app_result, 2);
+    CHECK_MEMORY(0x0500, "x\n");
+    CHECK_OUTPUT("x\r\n");
+}
+
+int main(void)
+{
+    RUN(numbers);
+    RUN(block_range);
+    RUN(order);
+    RUN(ranges);
+    RUN(paths);
+    RUN(result_ranges);
+    RUN(uname);
+    RUN(reaches_the_kernel);
+    RUN(block_overlaps_the_result);
+    RUN(exit_codes);
+    RUN(break_at_the_entry);
+    RUN(break_discards_input);
+    RUN(break_while_reading);
+    return test_finish("test_syscall");
+}

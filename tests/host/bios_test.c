@@ -14,6 +14,8 @@
 #include <lrexos/bios.h>
 #include <lrexos/errno.h>
 
+#include "../../kernel/kernel.h"
+
 #define OUTPUT_MAX 8192
 #define FIFO_MAX   1024
 #define CHUNK_MAX  64
@@ -45,12 +47,79 @@ static uint8_t dip_value;
 static int16_t  storage_status;
 static uint16_t storage_version;
 
+static const char *info_machine = "test"; /* bios_info の machine */
+
 jmp_buf bios_test_return;
 
 static void fail(const char *message)
 {
     fprintf(stderr, "bios_test: %s\n", message);
     exit(2);
+}
+
+/* ---- プログラムの実行（kernel/kernel.h の app_area・program_start・program_exit の代わり）---- */
+
+uint8_t app_area[K_APP_END - K_APP_START + BIOS_TEST_APP_SLACK] = {0}; /* 初期値を書き、共通の領域（common）に置かせない（大きな整列の警告を出さない） */
+
+static bios_test_app_t     program_app;
+static bios_test_program_t program_record;
+static jmp_buf             program_jump;
+static int                 program_running;
+static int16_t             program_status;
+
+static void program_reset(void)
+{
+    memset(app_area, 0, sizeof app_area);
+    program_app = NULL;
+    memset(&program_record, 0, sizeof program_record);
+    program_running = 0;
+    program_status = 0;
+}
+
+void bios_test_set_app(bios_test_app_t app)
+{
+    program_app = app;
+}
+
+const bios_test_program_t *bios_test_program(void)
+{
+    return &program_record;
+}
+
+int bios_test_program_running(void)
+{
+    return program_running;
+}
+
+int16_t program_start(const program_info_t *info)
+{
+    if (program_running) {
+        fail("program_start was called while a program is running");
+    }
+    if (program_app == NULL) {
+        fail("program_start was called with no app (use bios_test_set_app)");
+    }
+    program_record.entry = info->entry;
+    program_record.sp = info->sp;
+    program_record.argc = info->argc;
+    program_record.argv = info->argv;
+    program_record.calls++;
+    program_running = 1;
+    if (setjmp(program_jump) == 0) {
+        uint16_t de = program_app(info->argc, info->argv);
+        program_status = (int16_t)(de & 0xFFu); /* main の RET: DE の下位 8 ビット */
+    }
+    program_running = 0;
+    return program_status;
+}
+
+void program_exit(int16_t status)
+{
+    if (!program_running) {
+        fail("program_exit was called with no program running");
+    }
+    program_status = status;
+    longjmp(program_jump, 1);
 }
 
 /* ---- ファイル（メモリの上の小さな FS）---- */
@@ -357,6 +426,8 @@ void bios_test_reset(void)
     storage_status = -EIO; /* HostFS が無い */
     storage_version = 0;
     fs_reset();
+    program_reset();
+    info_machine = "test";
 }
 
 void bios_test_set_storage(int16_t status, uint16_t version)
@@ -473,8 +544,14 @@ void bios_init(void)
 
 const bios_info_t *bios_info(void)
 {
-    static const bios_info_t info = {"TestBoard", "TestCPU", "test", "TestFS", 64};
+    static bios_info_t info = {"TestBoard", "TestCPU", "test", "TestFS", 64};
+    info.machine = info_machine;
     return &info;
+}
+
+void bios_test_set_machine(const char *machine)
+{
+    info_machine = machine;
 }
 
 void bios_reboot(void)

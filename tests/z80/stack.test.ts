@@ -8,7 +8,8 @@
 // 768 B（1 KiB の 75%）を超えたら失敗にする。測った値は build/stack.txt に書く（CI の記録に残す）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
-import { BUF, Bios, O, pattern } from './bios';
+import { SYS, code, halt, ld, ret, rst08, startProgram, syscall, sysargs } from './asm';
+import { BUF, Bios, O, RECORD, errno, pattern } from './bios';
 import { Kernel } from './kernel';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
@@ -178,6 +179,64 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(fs.handles()).toEqual([]);
   });
 
+  it('システムコール（program_start で動かしたアプリが RST 08h で呼ぶ。入力待ちの SP から。docs/syscall.md の 1 章）', () => {
+    const machine = tracked();
+    const fs = machine.fs;
+    if (fs === undefined) {
+      throw new Error('no HostFS');
+    }
+    expect(fs.writeFile('/f', pattern(600)).ok).toBe(true);
+    const TEXT = 0x0500;
+    const PATH = 0x0510;
+    const ROOT = 0x0520;
+    const BLOCKS = 0x0300;
+    const RESULTS = 0x0380;
+    machine.poke(TEXT, [0x6F, 0x6B, 0x0A]);
+    machine.poke(PATH, [0x2F, 0x66, 0x00]); // "/f"
+    machine.poke(ROOT, [0x2F, 0x00]); // "/"
+    /** ブロックを置いて順に呼び、DE = 0 で RET するプログラムを動かす。結果（符号なし）を返す。 */
+    const run = (blocks: readonly (readonly number[])[], console = false): number[] => {
+      blocks.forEach((block, index) => machine.poke(BLOCKS + 8 * index, block));
+      const program = blocks.flatMap((_, index) => syscall(BLOCKS + 8 * index, RESULTS + 2 * index));
+      expect(startProgram(machine, code(program, ld.de(0), ret), { console }).value).toBe(0);
+      return blocks.map((_, index) => {
+        const [low = 0, high = 0] = machine.peek(RESULTS + 2 * index, 2);
+        return low | (high << 8);
+      });
+    };
+    const scenes: readonly (readonly [string, () => void])[] = [
+      ['syscall write (tty, FD 1)', () => void run([sysargs(SYS.WRITE, 1, TEXT, 3)], true)],
+      ['syscall open + read (512 B) + close', () => {
+        expect(run([sysargs(SYS.OPEN, PATH, O.READ), sysargs(SYS.READ, 3, BUF, 512), sysargs(SYS.CLOSE, 3)]))
+          .toEqual([3, 512, 0]);
+      }],
+      ['syscall stat (HostFS)', () => void run([sysargs(SYS.STAT, PATH, RECORD)])],
+      ['syscall opendir + readdir + closedir', () => {
+        expect(run([sysargs(SYS.OPENDIR, ROOT), sysargs(SYS.READDIR, 3, RECORD), sysargs(SYS.CLOSEDIR, 3)]))
+          .toEqual([3, 1, 0]);
+      }],
+      ['syscall uname', () => void run([sysargs(SYS.UNAME, RECORD)])],
+      ['syscall exit', () => {
+        machine.poke(BLOCKS, sysargs(SYS.EXIT, 7));
+        expect(startProgram(machine, code(ld.hl(BLOCKS), rst08, halt)).value).toBe(7);
+      }],
+      ['syscall with Break (^C, -EINTR)', () => {
+        machine.poke(BLOCKS, sysargs(SYS.WRITE, 1, TEXT, 3));
+        machine.board.uart.sendBreak();
+        expect(startProgram(machine, code(ld.hl(BLOCKS), rst08, halt), { console: true }).value).toBe(-errno('EINTR'));
+      }],
+    ];
+    for (const [name, action] of scenes) {
+      const used = measure(name, machine, action);
+      expect(used, name).toBeGreaterThan(0);
+      expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      // アプリが動いている間は、SP がアプリの領域にある。誤った SP（0 ページ、OS のコードの領域）は無い
+      expect(machine.spInApp, name).toBeGreaterThan(0);
+      expect(machine.spOutside, name).toBe(0);
+    }
+    expect(fs.handles()).toEqual([]);
+  });
+
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {
     const machine = tracked();
     machine.refillStack(true);
@@ -187,9 +246,10 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     const used = record('unexpected RST', machine);
     expect(used).toBeGreaterThan(0);
     expect(used).toBeLessThanOrEqual(STACK_ALARM);
-    // 入口で SP を置き直すまでの数命令だけ、SP が OS の領域の外（アプリの領域）にある（OS のスタックには数えない）
-    expect(machine.spOutside).toBeGreaterThan(0);
-    expect(machine.spOutside).toBeLessThanOrEqual(8);
+    // 入口で SP を置き直すまでの数命令だけ、SP がアプリの領域にある（OS のスタックには数えない）
+    expect(machine.spInApp).toBeGreaterThan(0);
+    expect(machine.spInApp).toBeLessThanOrEqual(8);
+    expect(machine.spOutside).toBe(0);
     // アプリの領域のスタックには、RST の戻り先（0x0101）の 2 バイトだけが積まれる
     expect(machine.board.memory.peek(0x9EFE)).toBe(0x01);
     expect(machine.board.memory.peek(0x9EFF)).toBe(0x01);
@@ -248,11 +308,18 @@ describe('スタックの測り方そのもの（docs/architecture.md の AD-03�
     // ld sp,#0x9F00 / push hl / pop hl / halt（アプリの領域）
     const application = runCode([0x31, 0x00, 0x9F, 0xE5, 0xE1, 0x76]);
     expect(application.stackUsedBySp()).toBe(0);
-    expect(application.spOutside).toBe(4);
-    // ld sp,#0xEFFF / halt（OS のコードの領域。これも、OS のスタックではない）
+    expect(application.spInApp).toBe(4);
+    expect(application.spOutside).toBe(0);
+    // ld sp,#0xEFFF / halt（OS のコードの領域。OS のスタックでもアプリのスタックでもない: 誤った SP）
     const code = runCode([0x31, 0xFF, 0xEF, 0x76]);
     expect(code.stackUsedBySp()).toBe(0);
     expect(code.spOutside).toBe(2);
+    expect(code.spInApp).toBe(0);
+    // アプリの領域の境（0x00FF は 0 ページ、0x0100 と 0x9FFF はアプリ、0xA000 は OS のコード）
+    // ld sp,#0x00FF / ld sp,#0x0100 / ld sp,#0x9FFF / ld sp,#0xA000 / halt
+    const edges = runCode([0x31, 0xFF, 0x00, 0x31, 0x00, 0x01, 0x31, 0xFF, 0x9F, 0x31, 0x00, 0xA0, 0x76]);
+    expect(edges.spInApp).toBe(2);
+    expect(edges.spOutside).toBe(3);
     // ld sp,#0xF000 / halt（変数の領域の始まり。ここからは、あふれとして数える）
     expect(runCode([0x31, 0x00, 0xF0, 0x76]).stackUsedBySp()).toBe(4096);
   });

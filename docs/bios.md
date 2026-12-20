@@ -1,6 +1,6 @@
 # BIOS / BSP 仕様
 
-版 0.12（Phase 2 のコードの再レビューの反映）　2026-12-20
+版 0.13（Phase 3 Step 1: プログラムの実行の入口の置き場所）　2026-12-20
 
 ## 0. この文書について
 
@@ -24,7 +24,7 @@ BIOS  ├─ boards/z80-lens/  コンソール・LED・DIP・HostFS（ポート�
 - BIOS は、下から上を呼ばない（カーネルの関数を呼ばない。コールバックも受け取らない）。
 - BIOS は割り込みを使わず、有効にもしない。関数は再入しない（OS は 1 つの流れだけで動く）。（要件 PLT-02）
 - BIOS の関数は、渡されたポインタを呼び出しの後まで持たない。
-- 起動の入口・RST の入口・スタックの切り替え・`program_start` / `program_exit` も CPU に固有の部分（BSP）だが、C の API ではないので `architecture.md` の 2〜3 章と `abi-z80.md` が決める。本書は C から呼ぶ関数だけを扱う。
+- 起動の入口・RST の入口・スタックの切り替え・`program_start` / `program_exit`・アプリの領域の記号（`app_area`）も CPU に固有の部分（BSP）だが、BIOS の API ではないので `architecture.md` の 2〜3 章（AD-27）と `abi-z80.md` の 6 章が決める。`program_start` / `program_exit` は C から呼ぶが、アプリへ飛び、アプリから戻る入口で、「下から上を呼ばない」の決まり（下）に当てはまらないので、`bios.h` ではなく `kernel/kernel.h` に宣言する（`kmain` と同じ扱い）。本書は、それ以外の、C から呼ぶ関数を扱う。
 
 ### 1.1 型と戻り値の約束
 
@@ -289,6 +289,7 @@ int16_t bios_fs_rmdir(const char *path);
 | ファイル | メモリの上の小さな FS。テストで使う操作と、エラー（`ENOENT`・`EEXIST`・`ENOTDIR`・`EISDIR`・`EBADF`・`EMFILE`・`ENOSPC`・`EBUSY`）を返せる。決めた回数の後に、決めたエラーや短い読み書きを返す仕掛けを持つ |
 | 接続 | `bios_fs_connect` が、テストが決めた結果（接続できた・無い・版が合わない）と版を返す。既定は「無い」 |
 | 再起動・停止 | テストへ戻る（`longjmp`）。戻った理由（入力を待ち続けた・再起動・停止）を、`setjmp` の値で区別できる |
+| プログラムの実行（Phase 3 から。BIOS の API ではないが、CPU に固有の入口の代わりとして、ここに置く） | アプリの領域の配列 `app_area`（`0x0100`〜`0x9FFF` の分と、ホストの構造体の大きさの違いに備えた余り）。`program_start` は、テストが決めた C の関数（アプリの代わり）を、`argc` と `argv` の番地で呼ぶ。その関数が戻ったら、戻り値の下位 8 ビットを返す（`main` の `RET` と同じ）。`program_exit` は、`longjmp` で `program_start` へ戻り、渡された値を返させる（`architecture.md` 6.1、AD-27） |
 
 - ファイルの部分（Phase 2 で足した）:
   - 中身: ルートと、空の `/dev` から始まる（Z80-Lens のテストの初期 FS と同じ）。ファイルとディレクトリは合わせて 32 個、1 つのファイルは 2,048 バイト、ハンドルは 16 個まで。テストは、ファイルとディレクトリをホストの側から作り、中身とハンドルの数を読める。
@@ -346,3 +347,4 @@ int16_t bios_fs_rmdir(const char *path);
 | 0.10 | 2026-12-20 | Phase 2 Step 3 で、`bios_stat_t`・`bios_dirent_t` を、LrexOS の構造体（`include/lrexos/types.h`）と同じ型にした（2 章、BD-09。並びと値は変わらない）。テスト用の BIOS にファイルの部分を足した（8 章。中身の大きさ、操作、接続、仕掛け、記録） |
 | 0.11 | 2026-12-20 | Phase 2 のコードレビュー（`architecture.md` 付録 B.20）の指摘を反映した。テスト用の BIOS の `write` は、書けたときだけ位置を進め、`bios_fs_connect` はすべてのハンドルを閉じる（8 章）。試験用のデバイスが、入力の決まりを本物と同じに確かめる（9 章）。API は変えていない |
 | 0.12 | 2026-12-20 | Phase 2 のコードの再レビュー（`architecture.md` 付録 B.21）の指摘を反映した。試験用のデバイスが確かめる入力の決まりを、あふれと GET_VERSION の前の入力の 2 つに限ると書いた（9 章）。API は変えていない |
+| 0.13 | 2026-12-20 | Phase 3 Step 1 で、`program_start` / `program_exit` と `app_area` を `kernel/kernel.h` に宣言することと、その理由を書いた（1 章）。テスト用の BIOS に、プログラムの実行の代わりを足した（8 章）。API は変えていない |

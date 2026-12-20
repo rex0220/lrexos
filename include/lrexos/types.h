@@ -48,4 +48,12 @@ typedef struct {
     char machine[16]; /* CPU の名前 */
 } lrx_utsname_t;      /* 48 バイト */
 
+/*
+ * 構造体の ABI の大きさ（2.3）。システムコールの層は、結果の範囲をこの値で検査する（ホストのコンパイラでは
+ * sizeof が違う。docs/architecture.md の AD-27）。
+ */
+#define LRX_STAT_SIZE    5
+#define LRX_DIRENT_SIZE  69
+#define LRX_UTSNAME_SIZE 48
+
 #endif

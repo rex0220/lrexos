@@ -13,6 +13,7 @@
 
 	.globl	_kmain
 	.globl	_kernel_unexpected_rst
+	.globl	syscall_entry
 	.globl	s__DATA
 	.globl	s__HEAP
 	.globl	s__INITIALIZER
@@ -26,7 +27,7 @@ KSTACK_TOP	= 0x0000		; 最初に積む 2 バイトは 0xFFFF・0xFFFE に入る
 	.org	0x0000
 	jp	boot			; 起動。reboot と RST 00h も、ここへ来る
 	.org	0x0008
-	jp	unexpected_rst		; RST 08h: システムコール（Phase 3 で syscall_entry にする）
+	jp	syscall_entry		; RST 08h: システムコール（syscall.s）
 	.org	0x0010
 	jp	unexpected_rst		; 予約
 	.org	0x0018
@@ -97,7 +98,7 @@ _bios_halt::
 1$:	halt
 	jr	1$
 
-;; 予期しない RST（0x08〜0x38）。RST の命令の番地を表示して止まる（AD-04）。
+;; 予期しない RST（0x10〜0x38）。RST の命令の番地を表示して止まる（AD-04）。
 ;; スタックが壊れていることがあるので、戻り先を取り出したら、OS のスタックに置き直す。
 unexpected_rst:
 	di

@@ -46,10 +46,10 @@ OS_CODE_LOC := 0xA000
 OS_DATA_LOC := 0xF000
 
 # ---- OS のモジュール（docs/architecture.md の 1.3）。head は、領域の並びを決めるので先頭に置く ----
-ARCH_ASM   := arch/z80/head.s arch/z80/helpers.s
+ARCH_ASM   := arch/z80/head.s arch/z80/syscall.s arch/z80/helpers.s
 BOARD_ASM  := boards/z80-lens/hostfs_xfer.s
 BOARD_C    := boards/z80-lens/console.c boards/z80-lens/devices.c boards/z80-lens/hostfs.c
-KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c kernel/fd.c kernel/device.c
+KERNEL_C   := kernel/main.c kernel/tty.c kernel/error.c kernel/klib.c kernel/fd.c kernel/device.c kernel/syscall.c
 FS_C       := fs/path.c
 SHELL_C    := shell/shell.c shell/parse.c shell/builtins.c
 COMMON_C   := $(KERNEL_C) $(FS_C) $(SHELL_C)
@@ -159,7 +159,8 @@ HOST_SRC_parse := shell/parse.c
 HOST_SRC_shell := $(COMMON_C)
 HOST_SRC_bios  :=
 HOST_SRC_fs    := fs/path.c kernel/fd.c kernel/device.c kernel/tty.c kernel/klib.c
-HOST_NAMES     := tty error parse shell bios fs
+HOST_SRC_syscall := kernel/syscall.c $(HOST_SRC_fs)
+HOST_NAMES     := tty error parse shell bios fs syscall
 HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%)
 
 define HOST_TEST_RULE

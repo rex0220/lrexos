@@ -47,6 +47,9 @@ export const KSTACK_START = 0xFC00;
 export const KSTACK_END = 0x10000;
 /** OS の変数の領域の始まり。SP がここからスタックの領域の手前までにあれば、スタックのあふれ。 */
 const KDATA_START = 0xF000;
+/** アプリの領域（docs/abi-z80.md の 1 章）。SP がここにあれば、アプリのスタック。 */
+export const APP_START = 0x0100;
+export const APP_END = 0xA000;
 /** スタックの使用量を測るために、起動の前に埋めておく値。 */
 const STACK_FILL = 0xAA;
 /** 1 回に進める T ステート（4 MHz の 1 フレームほど）。 */
@@ -95,8 +98,8 @@ export interface RunResult {
 }
 
 /**
- * 関数を直接呼んだときの戻り先（docs/architecture.md の 6.1）。アプリの領域の先頭で、Phase 2 では何も置かない。
- * ここに置いたブレークポイントで止めるので、中身は実行しない。
+ * 関数を直接呼んだときの戻り先（docs/architecture.md の 6.1）。アプリの領域の先頭で、テストは何も置かない
+ * （テストのコードは 0x0200 から置く）。ここに置いたブレークポイントで止めるので、中身は実行しない。
  */
 export const CALL_RETURN = 0x0100;
 /** 関数を直接呼ぶときに IX に置く値。呼ばれた側は IX を保つ（docs/abi-z80.md の 2.2）ので、戻ったときも同じはず。 */
@@ -146,8 +149,12 @@ export class LrexMachine {
   readonly boot: RunResult;
 
   /**
-   * SP が OS の変数とスタックの領域の外（0x0001〜0xEFFF。0 ページ、アプリの領域、OS のコードの領域）に
-   * あった命令の数（trackStack のとき）。
+   * SP がアプリの領域（0x0100〜0x9FFF）にあった命令の数（trackStack のとき）。アプリが動いている間の数。
+   */
+  spInApp = 0;
+  /**
+   * SP が、OS の変数とスタックの領域にも、アプリの領域にも無かった命令の数（trackStack のとき。0x0001〜0x00FF の
+   * 0 ページと、0xA000〜0xEFFF の OS のコードの領域）。誤った SP の数で、0 のはず（docs/architecture.md の AD-03）。
    */
   spOutside = 0;
 
@@ -238,14 +245,17 @@ export class LrexMachine {
   }
 
   /**
-   * OS が入力を待っている間に、.noi の名前の関数を直接呼ぶ（docs/architecture.md の 6.1）。
+   * OS が入力を待っている間に、.noi の名前の関数（または番地。テストが置いたコード）を直接呼ぶ
+   * （docs/architecture.md の 6.1）。
    * 引数は args の置き場所に置き、スタックは待っている OS の SP の下を使う。戻り先は CALL_RETURN。
    * 戻ったら、SP が呼ぶ前の位置（スタックの引数を取り除いた位置）で、IX が呼ぶ前の値（CALL_IX）のままである
    * ことを確かめ、CPU のレジスタを呼ぶ前の状態に戻す（OS は入力を待ち続ける）。メモリと HostFS の変化は残る。
    * 関数が出力したり（options.console のときを除く）、止まったり、limit の T ステートの中で戻らなかったりしたら、
    * 失敗にする。
    */
-  call(name: string, args: CallArgs = {}, options: CallOptions = {}): CallResult {
+  call(target: string | number, args: CallArgs = {}, options: CallOptions = {}): CallResult {
+    const name = typeof target === 'string' ? target : `0x${hex(target, 4)}`;
+    const entry = typeof target === 'string' ? this.symbol(target) : target;
     const limit = options.limit ?? 50_000_000;
     const cpu = this.board.cpu;
     if (cpu.pc !== this.waitAddress) {
@@ -271,7 +281,7 @@ export class LrexMachine {
       D: (de >> 8) & 0xFF,
       E: de & 0xFF,
       IX: CALL_IX,
-      PC: this.symbol(name),
+      PC: entry,
       SP: sp,
     });
 
@@ -364,13 +374,14 @@ export class LrexMachine {
     }
     this.board.memory.load(KSTACK_START, new Array<number>(end - KSTACK_START).fill(STACK_FILL));
     this.deepestBySp = 0;
+    this.spInApp = 0;
     this.spOutside = 0;
   }
 
   /**
    * 命令の後の SP を記録する。0x0000 は空のスタック。OS の変数とスタックの領域（0xF000〜）なら、深さに数える
-   * （変数の領域まで下がっていれば、1 KiB を超える深さになる）。それより下（0 ページ、アプリの領域、OS のコードの
-   * 領域）は、OS のスタックではないので、命令の数だけ数える。
+   * （変数の領域まで下がっていれば、1 KiB を超える深さになる）。それより下は、OS のスタックではないので、
+   * 命令の数だけ数える: アプリの領域なら spInApp、0 ページと OS のコードの領域なら spOutside（誤った SP）。
    */
   private noteSp(sp: number): void {
     if (sp === 0) {
@@ -378,6 +389,8 @@ export class LrexMachine {
     }
     if (sp >= KDATA_START) {
       this.deepestBySp = Math.max(this.deepestBySp, KSTACK_END - sp);
+    } else if (sp >= APP_START && sp < APP_END) {
+      this.spInApp++;
     } else {
       this.spOutside++;
     }

@@ -123,7 +123,7 @@ describe('空の行と、行の誤り（要件 SH-02、SH-03。docs/architecture
   });
 });
 
-describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Phase 1 の仮の動き）', () => {
+describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。AD-28）', () => {
   it('HostFS が無ければ、組み込みコマンドに無い名前は I/O error', () => {
     const machine = new LrexMachine({ hostFs: 'none' });
     expect(run(machine, 'hello')).toBe(`hello: I/O error\n${PROMPT}`);
@@ -134,10 +134,11 @@ describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Ph
     expect(run(machine, 'echoo a')).toBe(`echoo: I/O error\n${PROMPT}`);
   });
 
-  it('HostFS があっても、外部プログラムの実行は Phase 3 まで Function not implemented', () => {
+  it('HostFS があれば、外部コマンドとして探し、無ければ No such file or directory（Phase 3 Step 2 から）', () => {
     const machine = new LrexMachine();
-    expect(run(machine, 'hello')).toBe(`hello: Function not implemented\n${PROMPT}`);
-    expect(run(machine, '/bin/ls -l')).toBe(`/bin/ls: Function not implemented\n${PROMPT}`);
+    expect(run(machine, 'hello')).toBe(`hello: No such file or directory\n${PROMPT}`);
+    expect(run(machine, '/bin/ls -l')).toBe(`/bin/ls: No such file or directory\n${PROMPT}`);
+    // 実行の道は、tests/z80/program.test.ts が確かめる
   });
 
   it('リダイレクトのある行は、Phase 4 まで Function not implemented で、実行しない', () => {
@@ -283,7 +284,7 @@ describe('組み込みコマンドの出力の道（docs/architecture.md の AD-
     expect(run(machine, 'echo a > out')).toBe(PROMPT);
     expect(k.close(2)).toBe(0);
     expect(text(machine, '/err')).toBe(
-      'cd: No such file or directory\nlrex: unterminated quote\nnosuch: Function not implemented\n' +
+      'cd: No such file or directory\nlrex: unterminated quote\nnosuch: No such file or directory\n' +
         'echo: Function not implemented\n',
     );
     expect(machine.fs?.handles()).toEqual([]);

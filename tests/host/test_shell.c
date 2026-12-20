@@ -4,8 +4,11 @@
  * docs/architecture.md の 3.1・3.2・3.7、AD-18〜AD-20。
  * 要件 BOOT-01〜BOOT-04、SH-02〜SH-05、CMD-01、ERR-03、FS-01、BSP-05（共通の部分が、別の BIOS でも動く）。
  * 組み込みコマンドの出力の道（FD 1・FD 2。AD-26）は、FD を差し替えて、組み込みコマンドを直接呼んで確かめる。
+ * 外部コマンド（AD-28。要件 SH-04、SH-06、EXE-04）は、小さな LRX を置き、アプリの代わりの関数で確かめる。
+ * LRX の検査そのものは test_program.c が確かめる。
  */
 #include <lrexos/errno.h>
+#include <lrexos/lrx.h>
 #include <lrexos/version.h>
 
 #include "../../shell/shell.h"
@@ -129,6 +132,17 @@ static const unsigned char *shell_output(size_t *length)
 
 #define CHECK_STR(actual, expected) CHECK(strcmp((actual), (expected)) == 0)
 
+/* テスト用の FS のファイルの中身 */
+#define CHECK_FILE(path, expected)                                    \
+    do {                                                              \
+        size_t               file_length;                             \
+        const unsigned char *file_data = bios_test_fs_get(path, &file_length); \
+        CHECK(file_data != NULL);                                     \
+        if (file_data != NULL) {                                      \
+            CHECK_BYTES(file_data, file_length, expected);            \
+        }                                                             \
+    } while (0)
+
 /* ---- 起動（要件 BOOT-01〜BOOT-03）---- */
 
 TEST(boot_without_storage)
@@ -238,7 +252,7 @@ TEST(echo_passes_high_bytes)
                        "\xE3\x81\x82\r\n" PROMPT);
 }
 
-/* ---- 無いコマンド（要件 SH-04、SH-05。Phase 1 の仮の動き）---- */
+/* ---- 無いコマンド（要件 SH-04、SH-05。AD-28）---- */
 
 TEST(unknown_command_without_storage_is_an_io_error)
 {
@@ -249,14 +263,28 @@ TEST(unknown_command_without_storage_is_an_io_error)
                        "/bin/ls: I/O error\r\n" PROMPT);
 }
 
-TEST(unknown_command_with_storage_is_not_implemented_yet)
+TEST(unknown_command_with_storage_is_not_found)
 {
+    /* /bin が無くても、ある（空）でも同じ。/ を含む名前も同じ */
     bios_test_reset();
     bios_test_set_storage(0, 1);
-    bios_test_type("hello\r");
+    bios_test_type("hello\r/bin/ls\r");
     CHECK_INT(boot(), BIOS_TEST_WAITING);
     CHECK_SHELL(PROMPT "hello\r\n"
-                       "hello: Function not implemented\r\n" PROMPT);
+                       "hello: No such file or directory\r\n"
+                PROMPT "/bin/ls\r\n"
+                       "/bin/ls: No such file or directory\r\n" PROMPT);
+
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    bios_test_fs_mkdir("/bin");
+    bios_test_type("hello\rnosuch/x\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello\r\n"
+                       "hello: No such file or directory\r\n"
+                PROMPT "nosuch/x\r\n"
+                       "nosuch/x: No such file or directory\r\n" PROMPT);
+    CHECK_INT(bios_test_program()->calls, 0);
 }
 
 TEST(command_names_are_case_sensitive_and_exact)
@@ -550,6 +578,242 @@ TEST(break_keeps_the_current_directory)
                             "/home\r\n" PROMPT_HOME);
 }
 
+/* ---- 外部コマンド（要件 SH-04、SH-06、EXE-04。AD-28、AD-06）---- */
+
+/* アプリの代わりがすること */
+enum {
+    APP_PRINT_ARGS, /* 引数を 1 行に 1 つ、FD 1 に書いて、app_status を返す */
+    APP_EXIT_EINTR, /* Ctrl-C で終わったときと同じに、program_exit(-EINTR) */
+    APP_CHANGE_FDS  /* FD 1 を閉じて /out を開き、/home/readme.txt を開いたまま返す */
+};
+static int      app_mode;
+static uint16_t app_status;
+
+static uint16_t peek16(uint16_t address)
+{
+    const uint8_t *at = K_APP_PTR(address);
+    return (uint16_t)(at[0] | (at[1] << 8));
+}
+
+static uint16_t shell_app(uint16_t argc, uint16_t argv)
+{
+    uint16_t index;
+    switch (app_mode) {
+    case APP_EXIT_EINTR:
+        program_exit(-EINTR);
+        return 0; /* 来ない */
+    case APP_CHANGE_FDS:
+        (void)k_close(1);
+        (void)k_open("/out", O_WRITE | O_CREATE | O_TRUNC);
+        (void)k_open("/home/readme.txt", O_READ);
+        (void)shell_write(1, "to file\n");
+        return 0;
+    default:
+        for (index = 0; index < argc; index++) {
+            const char *arg = (const char *)K_APP_PTR(peek16((uint16_t)(argv + index * 2u)));
+            (void)shell_write(1, arg);
+            (void)shell_write(1, "\n");
+        }
+        return app_status;
+    }
+}
+
+/* 正しい LRX（イメージ 1 バイト、BSS 0、スタック 64、入口 0x0100）を path に置く */
+static void put_program(const char *path)
+{
+    unsigned char lrx[LRX_HEADER_SIZE + 1];
+    memset(lrx, 0, sizeof lrx);
+    lrx[0] = LRX_MAGIC_0;
+    lrx[1] = LRX_MAGIC_1;
+    lrx[2] = LRX_MAGIC_2;
+    lrx[3] = LRX_MAGIC_3;
+    lrx[LRX_OFF_FORMAT] = LRX_FORMAT;
+    lrx[LRX_OFF_ARCH] = LRX_ARCH_Z80;
+    lrx[LRX_OFF_ABI] = LRX_ABI;
+    lrx[LRX_OFF_LOAD] = (unsigned char)LRX_LOAD;
+    lrx[LRX_OFF_LOAD + 1] = (unsigned char)(LRX_LOAD >> 8);
+    lrx[LRX_OFF_ENTRY] = (unsigned char)LRX_LOAD;
+    lrx[LRX_OFF_ENTRY + 1] = (unsigned char)(LRX_LOAD >> 8);
+    lrx[LRX_OFF_IMAGE_SIZE] = 1;
+    lrx[LRX_OFF_STACK_SIZE] = LRX_STACK_MIN;
+    lrx[LRX_HEADER_SIZE] = 0xC9; /* RET */
+    bios_test_fs_put(path, lrx, sizeof lrx);
+}
+
+/* HostFS がある状態（make_tree の木と、/bin/hello）で起動して、text を打つ。 */
+static int session_bin(int mode, const char *text)
+{
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    make_tree();
+    bios_test_fs_mkdir("/bin");
+    put_program("/bin/hello");
+    bios_test_set_app(shell_app);
+    app_mode = mode;
+    app_status = 0;
+    bios_test_type(text);
+    return boot();
+}
+
+TEST(external_command_from_bin)
+{
+    CHECK_INT(session_bin(APP_PRINT_ARGS, "hello a  'b c' ''\r"), BIOS_TEST_WAITING);
+    /* argv は打たれたまま（argv[0] は打った名前） */
+    CHECK_SHELL(PROMPT "hello a  'b c' ''\r\n"
+                       "hello\r\n"
+                       "a\r\n"
+                       "b c\r\n"
+                       "\r\n" PROMPT);
+    CHECK_INT(bios_test_program()->calls, 1);
+    CHECK_INT(bios_test_program()->argc, 4);
+    CHECK_INT(bios_test_program()->entry, LRX_LOAD);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(builtins_come_before_bin)
+{
+    /* /bin/echo があっても、組み込みの echo が動く（要件 SH-04 の 1） */
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    bios_test_fs_mkdir("/bin");
+    put_program("/bin/echo");
+    bios_test_set_app(shell_app);
+    app_mode = APP_PRINT_ARGS;
+    bios_test_type("echo a\r/bin/echo a\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a\r\n"
+                       "a\r\n"
+                PROMPT "/bin/echo a\r\n"
+                       "/bin/echo\r\n"
+                       "a\r\n" PROMPT);
+    CHECK_INT(bios_test_program()->calls, 1);
+}
+
+TEST(names_with_a_slash_are_paths)
+{
+    /* 相対パスはカレントディレクトリから。/bin/ は足さない */
+    CHECK_INT(session_bin(APP_PRINT_ARGS,
+                          "/bin/hello\rbin/hello\r/home/../bin//hello x\rcd /bin\r./hello\rhello\r"
+                          "bin/hello\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "/bin/hello\r\n"
+                       "/bin/hello\r\n"
+                PROMPT "bin/hello\r\n"
+                       "bin/hello\r\n"
+                PROMPT "/home/../bin//hello x\r\n"
+                       "/home/../bin//hello\r\n"
+                       "x\r\n"
+                PROMPT "cd /bin\r\n"
+                "lrex:/bin$ ./hello\r\n"
+                       "./hello\r\n"
+                "lrex:/bin$ hello\r\n"
+                       "hello\r\n"
+                "lrex:/bin$ bin/hello\r\n"
+                       "bin/hello: No such file or directory\r\n"
+                "lrex:/bin$ ");
+    CHECK_INT(bios_test_program()->calls, 5);
+}
+
+TEST(external_command_errors)
+{
+    char line[K_LINE_MAX + 2];
+    char expected[1024];
+
+    /* 名前の要素が 64 バイト（/bin/ を足しても、足さなくても長すぎる） */
+    memset(line, 'a', 64);
+    line[64] = '\0';
+    snprintf(expected, sizeof expected,
+             PROMPT "/bin\r\n"
+                    "/bin: Is a directory\r\n"
+             PROMPT "bin\r\n"
+                    "bin: No such file or directory\r\n"
+             PROMPT "/dev/tty\r\n"
+                    "/dev/tty: Exec format error\r\n"
+             PROMPT "/home/readme.txt\r\n"
+                    "/home/readme.txt: Exec format error\r\n"
+             PROMPT "%s\r\n"
+                    "%s: File name too long\r\n"
+             PROMPT "hello\r\n"
+                    "hello\r\n" PROMPT,
+             line, line);
+    {
+        char text[512];
+        snprintf(text, sizeof text, "/bin\rbin\r/dev/tty\r/home/readme.txt\r%s\rhello\r", line);
+        CHECK_INT(session_bin(APP_PRINT_ARGS, text), BIOS_TEST_WAITING);
+    }
+    CHECK_SHELL_TEXT(expected);
+    /* 断られたときは、アプリは動かず、ハンドルも残らない。次のコマンドは動く */
+    CHECK_INT(bios_test_program()->calls, 1);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(external_command_with_the_longest_name)
+{
+    /* 127 バイトの名前（/ が無い）: /bin/ を足すと 132 バイト。置き場所（133 バイト）からあふれない */
+    char line[K_LINE_MAX + 2];
+    char text[K_LINE_MAX + 2];
+    char expected[512];
+    memset(line, 'b', K_LINE_MAX);
+    line[K_LINE_MAX] = '\0';
+    snprintf(text, sizeof text, "%s\r", line);
+    CHECK_INT(session_bin(APP_PRINT_ARGS, text), BIOS_TEST_WAITING);
+    snprintf(expected, sizeof expected, PROMPT "%s\r\n%s: File name too long\r\n" PROMPT, line, line);
+    CHECK_SHELL_TEXT(expected);
+}
+
+TEST(external_command_without_storage)
+{
+    /* HostFS が無い: k_stat の EIO。/dev の名前は表で答えるので ENOEXEC */
+    CHECK_INT(session("hello\r/dev/tty\r/dev\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello\r\n"
+                       "hello: I/O error\r\n"
+                PROMPT "/dev/tty\r\n"
+                       "/dev/tty: Exec format error\r\n"
+                PROMPT "/dev\r\n"
+                       "/dev: Is a directory\r\n" PROMPT);
+}
+
+TEST(exit_codes_are_not_shown)
+{
+    /* 要件 SH-06: 0〜255 のどれも出さない */
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    bios_test_fs_mkdir("/bin");
+    put_program("/bin/hello");
+    bios_test_set_app(shell_app);
+    app_mode = APP_PRINT_ARGS;
+    app_status = 0x1FF; /* 下位 8 ビットの 255 */
+    bios_test_type("hello\rhello\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello\r\n"
+                       "hello\r\n"
+                PROMPT "hello\r\n"
+                       "hello\r\n" PROMPT);
+}
+
+TEST(interrupted_program_prints_nothing)
+{
+    /* -EINTR（SC-16）: 文を出さない。次のコマンドは動く */
+    CHECK_INT(session_bin(APP_EXIT_EINTR, "hello\rpwd\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello\r\n"
+                PROMPT "pwd\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_INT(bios_test_program()->calls, 1);
+    CHECK_INT(bios_test_program_running(), 0);
+}
+
+TEST(fds_are_restored_after_an_external_command)
+{
+    /* AD-06: アプリが FD 1 を差し替え、FD 3 を開いたままでも、次のコマンドの出力は tty に届き、何も残らない */
+    CHECK_INT(session_bin(APP_CHANGE_FDS, "hello\recho ok\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello\r\n"
+                PROMPT "echo ok\r\n"
+                       "ok\r\n" PROMPT);
+    CHECK_FILE("/out", "to file\n");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(k_open("/dev/null", O_READ), 3);
+}
+
 /* ---- 出力の道（AD-26）: FD 1・FD 2 を差し替えて、組み込みコマンドを直接呼ぶ ---- */
 
 /* HostFS がある状態で、起動と同じに tty と FD を初期化する（シェルは動かさない）。 */
@@ -580,16 +844,6 @@ static void file_to_fd(uint16_t fd, const char *path)
     CHECK_INT(k_close(fd), 0);
     CHECK_INT(k_open(path, O_WRITE | O_CREATE | O_TRUNC), fd);
 }
-
-#define CHECK_FILE(path, expected)                                    \
-    do {                                                              \
-        size_t               file_length;                             \
-        const unsigned char *file_data = bios_test_fs_get(path, &file_length); \
-        CHECK(file_data != NULL);                                     \
-        if (file_data != NULL) {                                      \
-            CHECK_BYTES(file_data, file_length, expected);            \
-        }                                                             \
-    } while (0)
 
 TEST(builtins_write_to_fd_1)
 {
@@ -756,7 +1010,7 @@ int main(void)
     RUN(echo_with_the_longest_line);
     RUN(echo_passes_high_bytes);
     RUN(unknown_command_without_storage_is_an_io_error);
-    RUN(unknown_command_with_storage_is_not_implemented_yet);
+    RUN(unknown_command_with_storage_is_not_found);
     RUN(command_names_are_case_sensitive_and_exact);
     RUN(quoted_command_name);
     RUN(redirection_is_not_implemented_yet);
@@ -777,6 +1031,15 @@ int main(void)
     RUN(cd_to_the_longest_path);
     RUN(reboot_goes_back_to_the_root);
     RUN(break_keeps_the_current_directory);
+    RUN(external_command_from_bin);
+    RUN(builtins_come_before_bin);
+    RUN(names_with_a_slash_are_paths);
+    RUN(external_command_errors);
+    RUN(external_command_with_the_longest_name);
+    RUN(external_command_without_storage);
+    RUN(exit_codes_are_not_shown);
+    RUN(interrupted_program_prints_nothing);
+    RUN(fds_are_restored_after_an_external_command);
     RUN(builtins_write_to_fd_1);
     RUN(builtin_run_tells_other_names);
     RUN(builtins_write_the_rest_after_short_writes);

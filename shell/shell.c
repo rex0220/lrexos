@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * 常駐シェル: 入力の繰り返しと、コマンドの実行（docs/architecture.md の 3.2。要件 BOOT-03、SH-01〜SH-05）。
+ * 常駐シェル: 入力の繰り返しと、コマンドの実行（docs/architecture.md の 3.2。要件 BOOT-03、SH-01〜SH-06）。
  *
- * リダイレクトと外部コマンドは、まだ仮の動き（docs/architecture.md の 3.2「コマンドの実行（Phase 1〜3）」）。
+ * リダイレクトは、まだ仮の動き（docs/architecture.md の 3.2「コマンドの実行（Phase 1〜3）」）。
+ * 外部コマンドは、要件 SH-04 の順に探して program_run で動かす（AD-28）。どのコマンドの前後にも、
+ * FD 0〜2 の控えと後始末（AD-06）を行う。
  * コマンドの出力は FD 1、エラーの文は FD 2 に書く。プロンプトは tty に直接書く（AD-26）。
  */
 #include "shell.h"
@@ -11,6 +13,7 @@
 
 static char            line[K_LINE_MAX + 1];
 static shell_command_t command;
+static char            program_path[5 + K_LINE_MAX + 1]; /* "/bin/" と名前と NUL（AD-28） */
 
 int16_t shell_write(uint16_t fd, const char *s)
 {
@@ -36,21 +39,38 @@ void shell_error(const char *name, const char *text)
 }
 
 /*
- * 外部コマンド（要件 SH-04 の 2・3）。Phase 3 で、パスを解決して program_run を呼ぶ。
- * それまでは、HostFS に接続できていなければ EIO（最終の形と同じ）、できていれば ENOSYS。
+ * 外部コマンド（要件 SH-04 の 2・3。AD-28）: 名前に `/` があればそのパス、無ければ /bin/<名前>。
+ * 正規化は、program_run が呼ぶ k_* が行う。終了コード（0〜255）か、負のエラー番号を返す。
  */
+/* in を out に NUL まで写し、写した NUL の位置を返す */
+static char *copy(char *out, const char *in)
+{
+    while ((*out = *in++) != '\0') {
+        out++;
+    }
+    return out;
+}
+
 static int16_t run_external(void)
 {
-    if (kernel_storage_status() < 0) {
-        return -EIO;
+    const char *path = command.argv[0];
+    const char *c = path;
+
+    while (*c != '\0' && *c != '/') {
+        c++;
     }
-    return -ENOSYS;
+    if (*c == '\0') {
+        (void)copy(copy(program_path, "/bin/"), path);
+        path = program_path;
+    }
+    return program_run(path, command.argc, command.argv);
 }
 
 static void execute(void)
 {
     int16_t status;
 
+    k_fd_save();
     /* リダイレクトを開くのは、コマンドを探すより先（Phase 4 で足す。それまでは ENOSYS） */
     if (command.input != 0 || command.output != 0) {
         status = -ENOSYS;
@@ -60,9 +80,11 @@ static void execute(void)
             status = run_external();
         }
     }
-    if (status < 0) {
+    /* 終了コードは出さない（SH-06）。-EINTR は、^C を出したところが後始末も済ませた（SC-16） */
+    if (status < 0 && status != -EINTR) {
         shell_error(command.argv[0], k_strerror(status));
     }
+    command_cleanup();
 }
 
 void shell_run(void)

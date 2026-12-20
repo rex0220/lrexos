@@ -7,6 +7,7 @@
  *   `/dev` とその中はデバイス表（device.c）が答え、`/` の stat はここで答え、ほかは HostFS（bios_fs_*）に渡す。
  * - stat と readdir の結果の場所は、写さずにそのまま BIOS に渡す（docs/bios.md の BD-09）。
  * - FD の誤りは、すべて EBADF（SC-03）。close と closedir は、FD の検査を通ったら必ず FD を空ける（SC-17）。
+ * - コマンドの前後の FD の控えと後始末（docs/architecture.md の AD-06）も、FD の表を直接見るので、ここに置く。
  */
 #include <stddef.h>
 
@@ -32,6 +33,7 @@ typedef struct {
 } fd_entry_t;
 
 static fd_entry_t fds[LRX_FD_MAX];
+static fd_entry_t saved[3]; /* コマンドの前の FD 0〜2（AD-06） */
 
 static void fd_set(uint8_t fd, uint8_t kind, uint8_t mode, uint8_t value)
 {
@@ -267,4 +269,43 @@ int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent)
 int16_t k_closedir(uint16_t fd)
 {
     return fd_release(fd, FD_DIR | FD_DEVDIR);
+}
+
+void k_fd_save(void)
+{
+    uint8_t *from = (uint8_t *)fds;
+    uint8_t *to = (uint8_t *)saved;
+    uint8_t  count = sizeof saved;
+    do {
+        *to++ = *from++;
+    } while (--count != 0);
+}
+
+/* fd（0〜2）が控えと同じなら 1 */
+static uint8_t same_as_saved(uint8_t fd)
+{
+    return fds[fd].kind == saved[fd].kind && fds[fd].mode == saved[fd].mode && fds[fd].value == saved[fd].value;
+}
+
+void command_cleanup(void)
+{
+    uint8_t fd;
+
+    /* 1. FD 3〜7 で開いているものを閉じる（空きの FD は閉じない。エラーは捨てる。SC-17） */
+    for (fd = 3; fd < LRX_FD_MAX; fd++) {
+        if (fds[fd].kind != FD_FREE) {
+            (void)fd_release(fd, fds[fd].kind);
+        }
+    }
+    /* 2. FD 0〜2 が控えと違えば、今の中身を閉じて、控えを戻す */
+    for (fd = 0; fd < 3; fd++) {
+        if (!same_as_saved(fd)) {
+            if (fds[fd].kind != FD_FREE) {
+                (void)fd_release(fd, fds[fd].kind);
+            }
+            fds[fd] = saved[fd];
+        }
+    }
+    /* 3. tty の読み残しを捨てる（SC-14。CR の印は残す） */
+    tty_discard();
 }

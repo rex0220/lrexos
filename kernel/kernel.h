@@ -111,6 +111,18 @@ int16_t k_opendir(const char *path);
 int16_t k_readdir(uint16_t fd, lrx_dirent_t *ent);
 int16_t k_closedir(uint16_t fd);
 
+/*
+ * コマンドの前後（docs/architecture.md の AD-06。要件 EXE-06）。シェルは、どのコマンドの前にも k_fd_save を、
+ * 後にも command_cleanup を呼ぶ。
+ */
+/* FD 0〜2 の今の中身を、控えに写す。 */
+void    k_fd_save(void);
+/*
+ * 後始末: FD 3〜7 で開いているものを閉じ、FD 0〜2 が控えと違えば、今の中身を閉じて控えを戻し、tty の読み残しを
+ * 捨てる。閉じるときのエラーは捨てる（FD は必ず空く。SC-17）。
+ */
+void    command_cleanup(void);
+
 /* ---- アプリの領域と、CPU に固有の入口（docs/architecture.md の AD-27、docs/abi-z80.md の 6 章）---- */
 #define K_APP_START 0x0100u /* アプリの領域の始まり（ABI v1。要件 MEM-01） */
 #define K_APP_END   0xA000u /* アプリの領域の終わりの次の番地 */
@@ -121,6 +133,12 @@ int16_t k_closedir(uint16_t fd);
  */
 extern uint8_t app_area[];
 #define K_APP_PTR(address) (&app_area[(uint16_t)((address) - K_APP_START)])
+/*
+ * 引数の領域の始まりと、アプリの初めの SP（v1.0 の OS の値で、ABI v1 の約束ではない。docs/abi-z80.md の AB-01）。
+ * 領域は 256 バイト（docs/executable-format.md の 5 章、EF-09）。
+ */
+#define K_APP_ARGS      0x9F00u
+#define K_APP_ARGS_SIZE 256u
 
 /* program_start に渡す、プログラムを始めるための値（並びは abi-z80.md の 6 章。2 バイトずつ） */
 typedef struct {
@@ -142,6 +160,14 @@ void program_exit(int16_t status);
  * block は引数のブロックの番地。戻り値は結果（DE）。exit と Ctrl-C では戻らない（program_exit）。
  */
 int16_t syscall_dispatch(uint16_t block);
+
+/*
+ * 外部プログラムを実行する（kernel/program.c。docs/executable-format.md の 4 章・5 章、EF-12）。
+ * path の LRX を検査して読み込み、argv（argc 個。argv[0] は打った名前）を引数の領域に置いて動かす。
+ * 戻り値は、終了コード（0〜255）か、Ctrl-C の -EINTR か、実行できなかったときの負のエラー番号。
+ * 後始末は行わない（シェルが command_cleanup を呼ぶ）。
+ */
+int16_t program_run(const char *path, uint16_t argc, char *const argv[]);
 
 /* ---- 起動（kernel/main.c）---- */
 void kmain(void);                                /* arch/ の起動のコードが呼ぶ。戻らない */

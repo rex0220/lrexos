@@ -92,8 +92,8 @@ describe('行の入力（要件 CON-03、CON-04）', () => {
     expect(machine.type('yz')).toBe('');
     // 1 文字を消すと、1 文字だけ入る
     expect(machine.type('\x08q!')).toBe('\b \bq');
-    // 行は、x が 126 個と q（シェルが、その名前のコマンドを探す。外部プログラムの実行は Phase 3 から）
-    expect(machine.type('\r')).toBe(`\n${'x'.repeat(126)}q: Function not implemented\n${PROMPT}`);
+    // 行は、x が 126 個と q（シェルが /bin/<名前> を探す。名前の要素が 63 バイトを超える。AD-28）
+    expect(machine.type('\r')).toBe(`\n${'x'.repeat(126)}q: File name too long\n${PROMPT}`);
   });
 
   it('TAB と 0x80 以上は文字として受け、ほかの制御文字は無視する', () => {

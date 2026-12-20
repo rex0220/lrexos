@@ -46,6 +46,8 @@ export interface Area {
 export interface HexRecord {
   readonly address: number;
   readonly length: number;
+  /** 記録のデータ（length バイト。tools/lrx-builder.ts がイメージを組み立てる）。 */
+  readonly data: readonly number[];
   /** ファイルの中の行（1 から。誤りの文に書く）。 */
   readonly line: number;
 }
@@ -124,7 +126,7 @@ function trimBlanks(text: string): string {
   return text.slice(start, end);
 }
 
-/** Intel HEX のデータの記録（番地と長さ）を読む。16 ビットの番地の記録だけを受ける。 */
+/** Intel HEX のデータの記録（番地・長さ・データ）を読む。16 ビットの番地の記録だけを受ける。 */
 export function parseHexRecords(ihx: string, errors: string[]): HexRecord[] {
   const records: HexRecord[] = [];
   let ended = false;
@@ -168,7 +170,7 @@ export function parseHexRecords(ihx: string, errors: string[]): HexRecord[] {
       ended = true;
     } else if (type === 0x00) {
       if (length > 0) {
-        records.push({ address, length, line: lineNumber });
+        records.push({ address, length, data: bytes.slice(4, 4 + length), line: lineNumber });
       }
     } else {
       errors.push(`ihx: line ${lineNumber}: record type ${type} is not expected in a 64 KiB image`);

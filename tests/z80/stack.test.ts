@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { SYS, code, halt, ld, ret, rst08, startProgram, syscall, sysargs } from './asm';
 import { BUF, Bios, O, RECORD, errno, pattern } from './bios';
 import { Kernel } from './kernel';
+import { calls, cstring, fsWithPrograms, hello, lrx } from './lrx';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
 
 const STACK_SIZE = KSTACK_END - KSTACK_START;
@@ -235,6 +236,47 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       expect(machine.spOutside, name).toBe(0);
     }
     expect(fs.handles()).toEqual([]);
+  });
+
+  it('外部プログラムの実行（シェルから。program_run、アプリ、後始末。docs/executable-format.md の 4 章・5 章）', () => {
+    const OUT = 0x01c0;
+    const fds = calls(
+      [sysargs(SYS.CLOSE, 1), sysargs(SYS.OPEN, OUT, O.WRITE | O.CREATE | O.TRUNC), sysargs(SYS.OPEN, OUT + 8, O.READ)],
+      [
+        [OUT, cstring('/out')],
+        [OUT + 8, cstring('/home/readme.txt')],
+      ],
+    );
+    const machine = tracked({
+      hostFs: fsWithPrograms({
+        '/bin/hello': lrx(hello(), { bssSize: 100 }),
+        '/bin/big': lrx([0xc9, ...pattern(40383)]),
+        '/bin/bad': lrx(hello(), { stackSize: 0 }),
+        '/bin/huge': lrx(hello(), { bssSize: 0x9e00 }), // 0x0100 + 43 + 0x9E00 + 64 > 0x9F00
+        '/bin/fds': lrx(fds),
+        '/bin/reader': lrx(calls([sysargs(SYS.READ, 0, 0x0200, 10)])),
+      }),
+    });
+    /** 名前、すること、アプリが動くか。 */
+    const scenes: readonly (readonly [string, () => void, boolean])[] = [
+      ['external: hello (16 arguments, write)', () => void machine.line('hello 1 2 3 4 5 6 7 8 9 a b c d e f'), true],
+      ['external: largest image (40,384 B)', () => void machine.line('big'), true],
+      ['external: not found', () => void machine.line('nosuch'), false],
+      ['external: bad header (ENOEXEC)', () => void machine.line('bad'), false],
+      ['external: too large (ENOMEM)', () => void machine.line('huge'), false],
+      ['external: /dev/tty (ENOEXEC)', () => void machine.line('/dev/tty'), false],
+      ['external: files left open (cleanup)', () => void machine.line('fds'), true],
+      ['external: Ctrl-C while reading tty', () => { machine.line('reader'); machine.sendBreak(); }, true],
+    ];
+    for (const [name, action, runs] of scenes) {
+      const used = measure(name, machine, action);
+      expect(used, name).toBeGreaterThan(0);
+      expect(used, name).toBeLessThanOrEqual(STACK_ALARM);
+      // アプリが動く場面だけ、SP がアプリの領域に入る。断るときは、アプリのスタックに移らない
+      expect(machine.spInApp > 0, name).toBe(runs);
+      expect(machine.spOutside, name).toBe(0);
+    }
+    expect(machine.fs?.handles()).toEqual([]);
   });
 
   it('予期しない RST は、スタックを初めから使い直す（アプリの SP を使わない）', () => {

@@ -1,11 +1,20 @@
-// Phase 1: 起動の表示・プロンプト・行の入力・Ctrl-C・予期しない RST を、Z80 で動かして確かめる。
+// 起動の表示・プロンプト・行の入力・Ctrl-C・予期しない RST を、Z80 で動かして確かめる。
 // （docs/architecture.md の 3.1・3.6・3.7、AD-04。docs/syscall.md の 4.2。docs/bios.md の 9 章）
 import { describe, expect, it } from 'vitest';
 import { HOSTFS_PORTS, LrexMachine, PROMPT, VERSION, VersionOnlyHostFs, banner, lf } from './machine';
 
 describe('起動（要件 BOOT-01〜BOOT-03）', () => {
-  it('HostFS が無いボードでも、起動の表示とプロンプトを出して、入力を待つ', () => {
+  it('lrexos モードのボードで、本物の HostFS に接続し、版を表示して、入力を待つ', () => {
     const machine = new LrexMachine();
+    expect(machine.boot.halted).toBe(false);
+    expect(lf(machine.boot.text)).toBe(banner('HostFS (protocol 1)'));
+    // 接続（RESET・GET_VERSION）は、ハンドルを残さず、FS の中身も変えない
+    expect(machine.fs?.handles()).toEqual([]);
+    expect(machine.fs?.list('/')).toEqual({ ok: true, value: [{ name: 'dev', kind: 'directory', size: 0 }] });
+  });
+
+  it('HostFS が無いボードでも、起動の表示とプロンプトを出して、入力を待つ', () => {
+    const machine = new LrexMachine({ hostFs: 'none' });
     expect(machine.boot.halted).toBe(false);
     expect(lf(machine.boot.text)).toBe(banner('none (HostFS not found)'));
   });
@@ -45,7 +54,7 @@ describe('起動（要件 BOOT-01〜BOOT-03）', () => {
       },
     });
     // 先に打った ab がエコーされる。0x03 は制御文字として無視され、^C は出ない。
-    expect(lf(machine.boot.text)).toBe(`${banner('none (HostFS not found)')}ab`);
+    expect(lf(machine.boot.text)).toBe(`${banner('HostFS (protocol 1)')}ab`);
     expect(machine.board.uart.getState().breakDetected).toBe(false);
   });
 });
@@ -83,8 +92,8 @@ describe('行の入力（要件 CON-03、CON-04）', () => {
     expect(machine.type('yz')).toBe('');
     // 1 文字を消すと、1 文字だけ入る
     expect(machine.type('\x08q!')).toBe('\b \bq');
-    // 行は、x が 126 個と q（シェルが、その名前のコマンドを探す。HostFS が無いので I/O error）
-    expect(machine.type('\r')).toBe(`\n${'x'.repeat(126)}q: I/O error\n${PROMPT}`);
+    // 行は、x が 126 個と q（シェルが、その名前のコマンドを探す。外部プログラムの実行は Phase 3 から）
+    expect(machine.type('\r')).toBe(`\n${'x'.repeat(126)}q: Function not implemented\n${PROMPT}`);
   });
 
   it('TAB と 0x80 以上は文字として受け、ほかの制御文字は無視する', () => {

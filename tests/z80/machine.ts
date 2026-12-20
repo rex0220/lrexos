@@ -1,7 +1,9 @@
 // Z80 の実行テストの土台（docs/architecture.md の 6.1）。
 //
 // Z80-Lens の core をソースのまま使い（要件 REL-03）、SDCC で作った OS のイメージを起動して、
-// UART で打って出力を確かめる。Phase 1 は、Z80-Lens の cpm モードのボード（全域 RAM、HostFS は無い）を使う。
+// UART で打って出力を確かめる。Phase 2 からは、Z80-Lens の lrexos モードのボード（全域 RAM、ポートは固定）に、
+// 本物の HostFS（Z80-Lens の src/hostfs）をつなぐ。試験用のデバイスを使うときだけ、cpm モードのボードを使う
+// （lrexos モードのボードには、デバイスを取り付けられない）。
 //
 // 入力待ちの見つけ方: 入力を読む BIOS の関数（bios_console_rx_ready）の入口にブレークポイントを置き、
 // そこで止まったときに、受信 FIFO が空で Break も来ていなければ「OS が入力を待っている」と判断する
@@ -13,6 +15,8 @@
 import { readFileSync } from 'node:fs';
 import { Board, runBatch } from '@z80-lens/core';
 import type { IODevice, ProgramImage } from '@z80-lens/core';
+import { createHostFs, LREXOS_RESERVED_DIRECTORIES } from '@z80-lens/hostfs';
+import type { HostFs } from '@z80-lens/hostfs';
 import { parseIntelHex } from '@z80-lens/loader';
 
 const BUILD = new URL('../../build/', import.meta.url);
@@ -48,8 +52,32 @@ const STACK_FILL = 0xAA;
 /** 1 回に進める T ステート（4 MHz の 1 フレームほど）。 */
 const SLICE = 66_000;
 
+/** 空の /dev だけを持つ FS イメージ（LrexOS の初期 FS の、いちばん小さい形。docs/hostfs-protocol.md の 9 章）。 */
+export const MINIMAL_FS_IMAGE = '{"format":"lrexos-fs","version":1,"entries":[{"path":"/dev","type":"dir"}]}';
+
+/**
+ * 本物の HostFS（予約のディレクトリは /dev）に、FS イメージを読み込んだもの。まだ、ボードにつないでいない。
+ * HostFS は予約のディレクトリを自分では作らないので、イメージに空の /dev が要る。
+ */
+export function hostFsWith(image: string = MINIMAL_FS_IMAGE): HostFs {
+  const fs = createHostFs({ reservedDirectories: LREXOS_RESERVED_DIRECTORIES });
+  const result = fs.importImage(new TextEncoder().encode(image));
+  if (!result.ok) {
+    throw new Error(`the FS image was rejected: ${JSON.stringify(result.error)}`);
+  }
+  return fs;
+}
+
 export interface MachineOptions {
-  /** 起動の前につなぐデバイス（ポートの一覧と、デバイス）。 */
+  /**
+   * ボードの HostFS（lrexos モード）。省くと、hostFsWith() の HostFS をつなぐ。
+   * 'none' は、HostFS をつながない（0x40〜0x4F を読むと 0xFF）。
+   */
+  readonly hostFs?: HostFs | 'none';
+  /**
+   * 起動の前につなぐ試験用のデバイス（ポートの一覧と、デバイス）。指定すると、cpm モードのボードを使う
+   * （lrexos モードのボードはポートが固定で、取り付けられない）。hostFs と一緒には指定できない。
+   */
   readonly devices?: readonly (readonly [readonly number[], IODevice])[];
   /** OS を動かし始める前に、ボードに行うこと（先に文字を打っておく、など）。 */
   readonly beforeBoot?: (board: Board) => void;
@@ -67,7 +95,9 @@ export interface RunResult {
 }
 
 export class LrexMachine {
-  readonly board = new Board({ mode: 'cpm' });
+  readonly board: Board;
+  /** ボードにつないだ HostFS（ホスト側の入口で、中身を見たり変えたりする）。HostFS の無いボードでは undefined。 */
+  readonly fs: HostFs | undefined;
   readonly symbols = readNoi('lrexos.noi');
   /** 起動から今までに OS が出した文字。 */
   output = '';
@@ -88,10 +118,23 @@ export class LrexMachine {
   constructor(options: MachineOptions = {}) {
     this.trackStack = options.trackStack === true;
     this.waitAddress = this.symbol('_bios_console_rx_ready');
-    this.board.history.setRecording(false);
-    for (const [ports, device] of options.devices ?? []) {
-      this.board.io.attach(ports, device);
+    if (options.devices !== undefined) {
+      if (options.hostFs !== undefined) {
+        throw new Error('devices (a cpm board) and hostFs (a lrexos board) cannot be used together');
+      }
+      this.board = new Board({ mode: 'cpm' });
+      this.fs = undefined;
+      for (const [ports, device] of options.devices) {
+        this.board.io.attach(ports, device);
+      }
+    } else if (options.hostFs === 'none') {
+      this.board = new Board({ mode: 'lrexos' });
+      this.fs = undefined;
+    } else {
+      this.fs = options.hostFs ?? hostFsWith();
+      this.board = new Board({ mode: 'lrexos', hostFs: this.fs });
     }
+    this.board.history.setRecording(false);
     this.board.loadProgram(loadIhx('lrexos.ihx'));
     this.board.memory.load(KSTACK_START, new Array<number>(KSTACK_END - KSTACK_START).fill(STACK_FILL));
     options.beforeBoot?.(this.board);

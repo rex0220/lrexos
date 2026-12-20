@@ -1,5 +1,5 @@
 // lrexos のテスト（Z80 の実行テストと、道具のテスト）。
-// Z80-Lens の純粋な層（src/core・src/loader）を、ソースのまま import する
+// Z80-Lens の純粋な層（src/core・src/loader・src/hostfs）を、ソースのまま import する
 // （`@z80-lens/core` → external/z80-lens/src/core。external/z80-lens は `make link` が作る。要件 REL-03）。
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';

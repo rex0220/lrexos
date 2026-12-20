@@ -69,16 +69,17 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
   });
 
   it('起動して、プロンプトを出すまで（HostFS が無い・ある・版が合わない）', () => {
-    const first = tracked();
+    const first = tracked({ hostFs: 'none' });
     const none = record('boot (no HostFS)', first);
     expect(none).toBeGreaterThan(0);
     expect(none).toBeLessThanOrEqual(STACK_ALARM);
     expect(first.spOutside).toBe(0);
-    for (const version of [1, 65535]) {
-      const machine = tracked({ devices: [[HOSTFS_PORTS, new VersionOnlyHostFs(version)]] });
-      expect(record(`boot (HostFS protocol ${version})`, machine)).toBeLessThanOrEqual(STACK_ALARM);
-      expect(machine.spOutside).toBe(0);
-    }
+    const real = tracked();
+    expect(record('boot (HostFS protocol 1)', real)).toBeLessThanOrEqual(STACK_ALARM);
+    expect(real.spOutside).toBe(0);
+    const mismatch = tracked({ devices: [[HOSTFS_PORTS, new VersionOnlyHostFs(65535)]] });
+    expect(record('boot (HostFS protocol 65535)', mismatch)).toBeLessThanOrEqual(STACK_ALARM);
+    expect(mismatch.spOutside).toBe(0);
   });
 
   it('シェルの場面ごと（コマンド・行の誤り・行の編集・Ctrl-C・reboot）', () => {

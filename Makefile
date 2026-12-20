@@ -172,7 +172,7 @@ test-host: $(HOST_TESTS)
 # 作業コピーで違うときは、警告だけ出す（2 つのリポジトリを同時に直している途中を許す）。
 # CI は、ref のコミットを external/z80-lens へ取り出す。
 Z80_LENS_DIR    ?= ../z80-lens
-Z80_LENS_LAYERS := src/core src/loader
+Z80_LENS_LAYERS := src/core src/loader src/hostfs
 
 link:
 	@test -f "$(Z80_LENS_DIR)/src/core/index.ts" || { \

@@ -1,9 +1,10 @@
-// Phase 1: シェルの行の解析と、組み込みコマンド（help・echo・reboot）を、Z80 で動かして確かめる。
+// シェルの行の解析と、組み込みコマンド（help・echo・reboot）を、Z80 で動かして確かめる。
 // （docs/architecture.md の 3.2、AD-18〜AD-20。要件 SH-02〜SH-05、CMD-01、BOOT-04、ERR-03）
 import { describe, expect, it } from 'vitest';
 import { HOSTFS_PORTS, LrexMachine, PROMPT, VersionOnlyHostFs, banner, lf } from './machine';
 
-const NO_STORAGE = banner('none (HostFS not found)');
+/** 既定のボード（lrexos モードと本物の HostFS）の起動の表示。 */
+const BOOTED = banner('HostFS (protocol 1)');
 
 const HELP = [
   'Built-in commands:',
@@ -105,7 +106,7 @@ describe('空の行と、行の誤り（要件 SH-02、SH-03。docs/architecture
 
 describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Phase 1 の仮の動き）', () => {
   it('HostFS が無ければ、組み込みコマンドに無い名前は I/O error', () => {
-    const machine = new LrexMachine();
+    const machine = new LrexMachine({ hostFs: 'none' });
     expect(run(machine, 'hello')).toBe(`hello: I/O error\n${PROMPT}`);
     expect(run(machine, '/bin/ls -l')).toBe(`/bin/ls: I/O error\n${PROMPT}`);
     // 名前は、大文字と小文字を区別し、全体が合うものだけ
@@ -115,8 +116,9 @@ describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Ph
   });
 
   it('HostFS があっても、外部プログラムの実行は Phase 3 まで Function not implemented', () => {
-    const machine = new LrexMachine({ devices: [[HOSTFS_PORTS, new VersionOnlyHostFs(1)]] });
+    const machine = new LrexMachine();
     expect(run(machine, 'hello')).toBe(`hello: Function not implemented\n${PROMPT}`);
+    expect(run(machine, '/bin/ls -l')).toBe(`/bin/ls: Function not implemented\n${PROMPT}`);
   });
 
   it('リダイレクトのある行は、Phase 4 まで Function not implemented で、実行しない', () => {
@@ -133,13 +135,13 @@ describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。Ph
 describe('reboot（要件 BOOT-04、CMD-01。docs/architecture.md の 3.1・AD-20）', () => {
   it('起動と同じ表示を出して、プロンプトに戻る', () => {
     const machine = new LrexMachine();
-    expect(run(machine, 'reboot')).toBe(NO_STORAGE);
+    expect(run(machine, 'reboot')).toBe(BOOTED);
     expect(run(machine, 'echo ok')).toBe(`ok\n${PROMPT}`);
   });
 
   it('引数は無視する', () => {
     const machine = new LrexMachine();
-    expect(run(machine, 'reboot now -f')).toBe(NO_STORAGE);
+    expect(run(machine, 'reboot now -f')).toBe(BOOTED);
   });
 
   it('Reset と同じ入口（0x0000）から入り直す（docs/bios.md の 3 章）', () => {
@@ -162,27 +164,27 @@ describe('reboot（要件 BOOT-04、CMD-01。docs/architecture.md の 3.1・AD-2
 
   it('Enter が CR LF でも、起動の後に空の行が増えない（受信に残った LF を捨てる）', () => {
     const machine = new LrexMachine();
-    expect(machine.type('reboot\r\n')).toBe(`reboot\n${NO_STORAGE}`);
+    expect(machine.type('reboot\r\n')).toBe(`reboot\n${BOOTED}`);
     expect(machine.board.uart.getState().rxCount).toBe(0);
   });
 
   it('reboot の後ろに続けて打ってあった行は、捨てる', () => {
     const machine = new LrexMachine();
-    expect(machine.type('reboot\r\necho typed-ahead\r\n')).toBe(`reboot\n${NO_STORAGE}`);
+    expect(machine.type('reboot\r\necho typed-ahead\r\n')).toBe(`reboot\n${BOOTED}`);
     expect(machine.board.uart.getState().rxCount).toBe(0);
     expect(run(machine, 'echo ok')).toBe(`ok\n${PROMPT}`);
   });
 
   it('LF が reboot より後に届いた場合は、空の行が 1 つ増える（防がない）', () => {
     const machine = new LrexMachine();
-    expect(machine.type('reboot\r')).toBe(`reboot\n${NO_STORAGE}`);
+    expect(machine.type('reboot\r')).toBe(`reboot\n${BOOTED}`);
     expect(machine.type('\n')).toBe(`\n${PROMPT}`);
   });
 
   it('入力の途中の状態を持ち越さない（行のバッファ、CR の印）', () => {
     const machine = new LrexMachine();
     machine.type('echo a\r'); // CR の印が立ったまま
-    expect(run(machine, 'reboot')).toBe(NO_STORAGE);
+    expect(run(machine, 'reboot')).toBe(BOOTED);
     // 起動は CR の印を消すので、LF は空の行になる
     expect(machine.type('\n')).toBe(`\n${PROMPT}`);
     // 127 文字まで入る
@@ -195,7 +197,7 @@ describe('reboot（要件 BOOT-04、CMD-01。docs/architecture.md の 3.1・AD-2
     run(machine, 'echo a b c');
     const once = machine.stackUsed();
     for (let count = 0; count < 20; count++) {
-      expect(run(machine, 'reboot')).toBe(NO_STORAGE);
+      expect(run(machine, 'reboot')).toBe(BOOTED);
       run(machine, 'echo a b c');
     }
     expect(machine.stackUsed()).toBe(once);

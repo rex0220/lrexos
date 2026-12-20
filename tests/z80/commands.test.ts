@@ -1,16 +1,18 @@
-// 外部コマンド（C のアプリ）を、シェルの行で動かして確かめる（Phase 3: hello・ls・cat）。
+// 外部コマンド（C のアプリ）を、シェルの行で動かして確かめる（Phase 3: hello・ls・cat。Phase 4: リダイレクト）。
 //
 // コマンドは make apps が作った build/bin/*.lrx を、HostFS の /bin に置いて使う。
-// 出力のエラーは、待っている OS の FD 1 を、k_close と k_open（直接呼ぶ）で差し替えて起こす（リダイレクトは
-// Phase 4。差し替えた FD は、行の前後の控えと後始末（AD-06）で、そのまま次の行にも残る。cat は終わる前に
-// FD 1 を閉じるので、cat の出力をファイルに向けたボードは、その 1 行だけに使う）。
+// Phase 3 のテストの出力のエラーは、待っている OS の FD 1 を、k_close と k_open（直接呼ぶ）で差し替えて起こす
+// （差し替えた FD は、行の前後の控えと後始末（AD-06）で、そのまま次の行にも残る。cat は終わる前に
+// FD 1 を閉じるので、cat の出力をファイルに向けたボードは、その 1 行だけに使う）。リダイレクトの道は、
+// 最後の describe が、シェルの行のリダイレクトで確かめる（docs/architecture.md の 6.1）。
 // 終了の値は、program_exit に着いた時の HL で見る（シェルは終了コードを表示しない。要件 SH-06）。
 // 本物の HostFS では起こせないエラー（opendir、readdir の途中、closedir、入力の read と close、FD 1 の close、
 // 1 回だけの出力のエラー）は、アプリの libc の関数の入口で止めて、呼ばずに負の値を返したことにする
 // （docs/architecture.md の 6.1）。
 //
-// docs/syscall.md の 8 章（hello、ls、cat、SC-21、SC-24、SC-31、SC-32）、要件 8.2、SH-04、SH-05、ERR-03、CMD-03、
-// FS-06、FS-07。
+// docs/syscall.md の 8 章（hello、ls、cat、SC-21、SC-24、SC-31、SC-32）と 10 章（書き手は 1 つだけ、cat の順と停止、
+// 出力のエラーの文、シェルとの一致）、docs/architecture.md の AD-31、要件 8.2、SH-03〜SH-05、ERR-03、ERR-05、CMD-03、
+// FS-06、FS-07、FS-09。
 import { describe, expect, it } from 'vitest';
 import { O } from './bios';
 import { cApp } from './apps';
@@ -414,5 +416,123 @@ describe('cat（要件 8.2、FS-06。docs/syscall.md の 8 章「cat・cp の写
     replaceStdout(machine, '/home/out', O.WRITE);
     expect(runWithStatus(machine, 'cat /home/data')).toEqual({ output: `cat: No space left on device\n${PROMPT}`, status: 1 });
     expect(readFile(fs, '/home/out')).toEqual(data.slice(0, free));
+  });
+});
+
+describe('外部コマンドのリダイレクト（要件 SH-03、FS-09、ERR-05。docs/architecture.md の AD-31、docs/syscall.md の 10 章）', () => {
+  it('入力は FD 0、出力は FD 1 になる。名前は引数に数えない。終わったら tty に戻り、ハンドルは残らない', () => {
+    const fs = programs();
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat < /home/readme.txt')).toEqual({ output: `hi\n${PROMPT}`, status: 0 });
+    expect(runWithStatus(machine, 'cat /home/readme.txt > /home/out')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'hello a >> /home/out b')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'cat>/home/copy</home/out')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'ls /home > /home/list')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'hello')).toEqual({ output: `${GREETING}\n${PROMPT}`, status: 0 });
+    expect(new TextDecoder().decode(readFile(fs, '/home/out'))).toBe(`hi\n${GREETING}\na\nb\n`);
+    expect(readFile(fs, '/home/copy')).toEqual(readFile(fs, '/home/out'));
+    expect(new TextDecoder().decode(readFile(fs, '/home/list'))).toBe('copy  list  out  readme.txt\n');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('tty から読んでファイルへ書く（エコーは tty に出る）。Ctrl-C でも、書けた分が残り、ハンドルは残らない', () => {
+    const fs = programs();
+    const machine = boot(fs);
+    expect(send(machine, 'cat > /home/typed\r')).toEqual({ output: 'cat > /home/typed\n', status: undefined });
+    expect(send(machine, 'one\r')).toEqual({ output: 'one\n', status: undefined });
+    expect(send(machine, '\x04')).toEqual({ output: PROMPT, status: 0 });
+    expect(new TextDecoder().decode(readFile(fs, '/home/typed'))).toBe('one\n');
+    expect(send(machine, 'cat >> /home/typed\r').output).toBe('cat >> /home/typed\n');
+    expect(send(machine, 'two\r').output).toBe('two\n');
+    expect(machine.sendBreak()).toBe(`^C\n${PROMPT}`);
+    expect(new TextDecoder().decode(readFile(fs, '/home/typed'))).toBe('one\ntwo\n');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('書き手は 1 つだけ: cat < a > a・cat < a >> a は実行されず、a は変わらない', () => {
+    const fs = programs({ '/home/a': bytes('A\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat < /home/a > /home/a')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: undefined });
+    expect(runWithStatus(machine, 'cat < /home/a >> /home/a')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: undefined });
+    expect(readFile(fs, '/home/a')).toEqual(bytes('A\n'));
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('書き手は 1 つだけ: cat a >> a・cat ./a >> a は EBUSY で終わり、a は変わらない', () => {
+    const fs = programs({ '/home/a': bytes('A\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/a >> /home/a')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: 1 });
+    expect(machine.line('cd /home')).toBe('cd /home\nlrex:/home$ ');
+    expect(runWithStatus(machine, 'cat ./a >> a')).toEqual({ output: `cat: Resource busy\nlrex:/home$ `, status: 1 });
+    expect(readFile(fs, '/home/a')).toEqual(bytes('A\n'));
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('書き手は 1 つだけ: cat a b >> b は a の分を足した後に EBUSY。cat a b c >> b も同じで、c は足されない', () => {
+    const fs = programs({ '/home/a': bytes('A\n'), '/home/b': bytes('B\n'), '/home/c': bytes('C\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/a /home/b >> /home/b')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: 1 });
+    expect(readFile(fs, '/home/b')).toEqual(bytes('B\nA\n'));
+    expect(runWithStatus(machine, 'cat /home/a /home/b /home/c >> /home/b')).toEqual({
+      output: `cat: Resource busy\n${PROMPT}`,
+      status: 1,
+    });
+    expect(readFile(fs, '/home/b')).toEqual(bytes('B\nA\nA\n'));
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('書き手は 1 つだけ: cat a > a は、シェルが a を空にした後、cat が EBUSY で終わる', () => {
+    const fs = programs({ '/home/a': bytes('A\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/a > /home/a')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: 1 });
+    expect(readFile(fs, '/home/a')).toEqual(new Uint8Array());
+  });
+
+  it('書き手は 1 つだけ: cat x > /bin/cat は、/bin/cat を空にした後、ローダーの open が EBUSY で、実行されない', () => {
+    const fs = programs({ '/home/x': bytes('X\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/x > /bin/cat')).toEqual({ output: `cat: Resource busy\n${PROMPT}`, status: undefined });
+    expect(readFile(fs, '/bin/cat')).toEqual(new Uint8Array());
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('cat a missing c > out は、out に a だけが残り、ENOENT の文が出て、c は処理されない', () => {
+    const fs = programs({ '/home/a': bytes('A\n'), '/home/c': bytes('C\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'cat /home/a /home/missing /home/c > /home/out')).toEqual({
+      output: `cat: No such file or directory\n${PROMPT}`,
+      status: 1,
+    });
+    expect(readFile(fs, '/home/out')).toEqual(bytes('A\n'));
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('開けなければ実行しない（入力を開いた後の出力の誤りでも、入力は閉じる）。無いコマンドも、先に出力を空にする', () => {
+    const fs = programs({ '/home/f': bytes('old\n') });
+    const machine = boot(fs);
+    expect(runWithStatus(machine, 'hello < /home/readme.txt > /nosuch/out')).toEqual({
+      output: `hello: No such file or directory\n${PROMPT}`,
+      status: undefined,
+    });
+    expect(runWithStatus(machine, 'hello > /home/new < /nosuch')).toEqual({
+      output: `hello: No such file or directory\n${PROMPT}`,
+      status: undefined,
+    });
+    expect(fs.stat('/home/new').ok).toBe(false);
+    expect(runWithStatus(machine, 'nosuch > /home/f')).toEqual({ output: `nosuch: No such file or directory\n${PROMPT}`, status: undefined });
+    expect(readFile(fs, '/home/f')).toEqual(new Uint8Array());
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('容量を使い切った FS で、大きさ 0 のファイル f へ向けると、コマンドの write が ENOSPC（組み込みコマンドと同じ文）', () => {
+    const fs = programs({ '/home/f': [] });
+    fillFs(fs);
+    const machine = boot(fs);
+    // リダイレクトの open とコマンドの起動は成功し（終了の値が返る）、ENOSPC を返したのはコマンドの write
+    expect(runWithStatus(machine, 'hello > /home/f')).toEqual({ output: `hello: No space left on device\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'ls / > /home/f')).toEqual({ output: `ls: No space left on device\n${PROMPT}`, status: 1 });
+    expect(runWithStatus(machine, 'echo hi > /home/f')).toEqual({ output: `echo: No space left on device\n${PROMPT}`, status: undefined });
+    expect(readFile(fs, '/home/f')).toEqual(new Uint8Array());
+    expect(machine.fs?.handles()).toEqual([]);
   });
 });

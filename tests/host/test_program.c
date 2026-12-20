@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * 外部プログラムの実行（kernel/program.c の program_run）と、コマンドの前後の控えと後始末（kernel/fd.c の
- * k_fd_save・command_cleanup）のテスト。テスト用の BIOS の FS・app_area・program_start の代わりを使う。
+ * k_fd_save・command_cleanup）と、FD の項目を移す API（k_fd_take・k_fd_put）のテスト。テスト用の BIOS の FS・app_area・program_start の代わりを使う。
  * レジスタ・スタック・32,767 バイトを超える読み込みは、Z80 の実行テスト（tests/z80/program.test.ts）が確かめる。
  *
  * docs/executable-format.md の 2 章・3 章・4 章（順 1〜18、EF-02〜EF-04、EF-06、EF-11、EF-12）・5 章（EF-09）・
- * 8 章の「ヘッダの検査」「検査の順」「壊さないこと」「引数」「繰り返し」。docs/architecture.md の AD-06、AD-27。
+ * 8 章の「ヘッダの検査」「検査の順」「壊さないこと」「引数」「繰り返し」。docs/architecture.md の AD-06、AD-27、AD-31。
  * docs/syscall.md の SC-14、SC-17。要件 EXE-02〜EXE-06、ERR-05、MEM-05、TST-01。
  */
 #include <lrexos/errno.h>
@@ -742,6 +742,116 @@ TEST(cleanup_discards_unread_tty_input)
     CHECK_BYTES(buf, 2, "z\n");
 }
 
+/* ---- FD の項目を移す（AD-31。要件 SH-03）---- */
+
+TEST(take_moves_the_entry_out)
+{
+    /* 取り出した FD は空きになり、項目は entry に移る。置き直せば、同じファイルを同じ位置から読める */
+    k_fd_entry_t entry;
+    uint8_t      buf[4];
+    start();
+    bios_test_fs_put("/f", "abc", 3);
+    CHECK_INT(k_open("/f", O_READ), 3);
+    CHECK_INT(k_read(3, buf, 1), 1);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    CHECK_INT(k_read(3, buf, 1), -EBADF);
+    CHECK_INT(k_close(3), -EBADF);
+    CHECK_INT(bios_test_fs_open_handles(), 1); /* 閉じていない */
+    CHECK_INT(k_open("/dev/null", O_READ), 3); /* 空いた番号を使える */
+    k_fd_put(5, &entry);
+    CHECK_INT(k_read(5, buf, 4), 2);
+    CHECK_BYTES(buf, 2, "bc");
+    CHECK_INT(k_write(5, buf, 1), -EBADF); /* 向きも移る */
+    CHECK_INT(k_close(5), 0);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(take_errors_keep_the_entry)
+{
+    /* 8 以上と空きの FD は EBADF で、entry を変えない */
+    k_fd_entry_t entry;
+    start();
+    entry.kind = 0x5A;
+    entry.mode = 0xA5;
+    entry.value = 0x3C;
+    CHECK_INT(k_fd_take(3, &entry), -EBADF);
+    CHECK_INT(k_fd_take(LRX_FD_MAX, &entry), -EBADF);
+    CHECK_INT(k_fd_take(0xFFFFu, &entry), -EBADF);
+    CHECK_INT(k_close(2), 0);
+    CHECK_INT(k_fd_take(2, &entry), -EBADF);
+    CHECK_INT(entry.kind, 0x5A);
+    CHECK_INT(entry.mode, 0xA5);
+    CHECK_INT(entry.value, 0x3C);
+}
+
+TEST(take_and_put_every_kind)
+{
+    /* ディレクトリと /dev の一覧も移せる（一覧は、次に返す番号も移る） */
+    k_fd_entry_t entry;
+    lrx_dirent_t ent;
+    start();
+    bios_test_fs_put("/bin/a", "", 0);
+    CHECK_INT(k_opendir("/bin"), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_put(4, &entry);
+    CHECK_INT(k_readdir(4, &ent), 1);
+    CHECK(strcmp(ent.name, "a") == 0);
+    CHECK_INT(k_closedir(4), 0);
+    CHECK_INT(k_opendir("/dev"), 3);
+    CHECK_INT(k_readdir(3, &ent), 1);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_put(6, &entry);
+    CHECK_INT(k_readdir(6, &ent), 1);
+    CHECK(strcmp(ent.name, "led") == 0);
+    CHECK_INT(k_closedir(6), 0);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(put_does_not_close_and_empties_the_entry)
+{
+    /* 置く先の今の中身は閉じない（控えの中身の持ち主は控え）。置いた後の entry は空で、もう一度置いても何もしない */
+    k_fd_entry_t entry;
+    start();
+    bios_test_fs_put("/f", "", 0);
+    k_fd_save();
+    CHECK_INT(k_open("/f", O_WRITE), 3);
+    CHECK_INT(k_fd_take(3, &entry), 0);
+    k_fd_put(1, &entry);
+    CHECK_INT(k_write(1, (const uint8_t *)"x", 1), 1);
+    k_fd_put(1, &entry); /* 空: FD 1 はファイルのまま */
+    k_fd_put(3, &entry); /* 空: FD 3 は空きのまま */
+    CHECK_INT(k_write(1, (const uint8_t *)"y", 1), 1);
+    CHECK_INT(k_close(3), -EBADF);
+    CHECK_INT(bios_test_output_length(), 0);
+    /* 後始末: 控えと違う FD 1 を閉じて、tty に戻す */
+    command_cleanup();
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(k_write(1, (const uint8_t *)"z", 1), 1);
+    CHECK_BYTES(bios_test_output(), bios_test_output_length(), "z");
+    {
+        size_t               length = 0;
+        const unsigned char *data = bios_test_fs_get("/f", &length);
+        CHECK(data != NULL && length == 2 && memcmp(data, "xy", 2) == 0);
+    }
+}
+
+TEST(put_over_a_file_leaves_it_open)
+{
+    /* 置く先がファイルでも閉じない（シェルは、控えと同じ中身の FD 0・1 にだけ置く。AD-23） */
+    k_fd_entry_t entry;
+    start();
+    bios_test_fs_put("/a", "", 0);
+    bios_test_fs_put("/b", "", 0);
+    CHECK_INT(k_open("/a", O_READ), 3);
+    CHECK_INT(k_open("/b", O_READ), 4);
+    CHECK_INT(k_fd_take(4, &entry), 0);
+    k_fd_put(3, &entry);
+    CHECK_INT(bios_test_fs_open_handles(), 2);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 0);
+    CHECK_INT(k_close(3), 0);
+    CHECK_INT(bios_test_fs_open_handles(), 1); /* /a のハンドルは、持ち主が無いまま残る */
+}
+
 int main(void)
 {
     RUN(loads_and_starts);
@@ -767,5 +877,10 @@ int main(void)
     RUN(cleanup_compares_the_device);
     RUN(cleanup_uses_the_saved_entries);
     RUN(cleanup_discards_unread_tty_input);
+    RUN(take_moves_the_entry_out);
+    RUN(take_errors_keep_the_entry);
+    RUN(take_and_put_every_kind);
+    RUN(put_does_not_close_and_empties_the_entry);
+    RUN(put_over_a_file_leaves_it_open);
     return test_finish("test_program");
 }

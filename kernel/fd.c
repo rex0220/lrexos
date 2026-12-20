@@ -7,7 +7,8 @@
  *   `/dev` とその中はデバイス表（device.c）が答え、`/` の stat はここで答え、ほかは HostFS（bios_fs_*）に渡す。
  * - stat と readdir の結果の場所は、写さずにそのまま BIOS に渡す（docs/bios.md の BD-09）。
  * - FD の誤りは、すべて EBADF（SC-03）。close と closedir は、FD の検査を通ったら必ず FD を空ける（SC-17）。
- * - コマンドの前後の FD の控えと後始末（docs/architecture.md の AD-06）も、FD の表を直接見るので、ここに置く。
+ * - コマンドの前後の FD の控えと後始末（docs/architecture.md の AD-06）と、リダイレクトのために FD の項目を移す
+ *   API（AD-31）も、FD の表を直接見るので、ここに置く。
  */
 #include <stddef.h>
 
@@ -26,11 +27,13 @@
 
 #define RW (O_READ | O_WRITE)
 
-typedef struct {
-    uint8_t kind;  /* FD_* */
-    uint8_t mode;  /* O_READ・O_WRITE（ディレクトリと一覧は 0） */
-    uint8_t value; /* ファイル・ディレクトリは HostFS のハンドル、デバイスは番号、一覧は次に返す番号（0〜4） */
-} fd_entry_t;
+/*
+ * FD の項目（k_fd_entry_t。kernel.h）:
+ *   kind  FD_*
+ *   mode  O_READ・O_WRITE（ディレクトリと一覧は 0）
+ *   value ファイル・ディレクトリは HostFS のハンドル、デバイスは番号、一覧は次に返す番号（0〜4）
+ */
+typedef k_fd_entry_t fd_entry_t;
 
 static fd_entry_t fds[LRX_FD_MAX];
 static fd_entry_t saved[3]; /* コマンドの前の FD 0〜2（AD-06） */
@@ -308,4 +311,23 @@ void command_cleanup(void)
     }
     /* 3. tty の読み残しを捨てる（SC-14。CR の印は残す） */
     tty_discard();
+}
+
+int16_t k_fd_take(uint16_t fd, k_fd_entry_t *entry)
+{
+    fd_entry_t *from = fd_get(fd, FD_FILE | FD_DIR | FD_DEVICE | FD_DEVDIR, 0);
+    if (from == NULL) {
+        return -EBADF;
+    }
+    *entry = *from;
+    from->kind = FD_FREE;
+    return 0;
+}
+
+void k_fd_put(uint16_t fd, k_fd_entry_t *entry)
+{
+    if (entry->kind != FD_FREE) {
+        fds[fd] = *entry; /* 今の中身は閉じない（持ち主は控え。AD-23） */
+        entry->kind = FD_FREE;
+    }
 }

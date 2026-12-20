@@ -123,6 +123,21 @@ void    k_fd_save(void);
  */
 void    command_cleanup(void);
 
+/*
+ * FD の項目を移す（リダイレクトとパイプ。docs/architecture.md の AD-31、AD-23）。シェルだけが使う。
+ * 項目の持ち主は、いつも 1 つ（FD の表か、シェルの置き場のどちらか）。
+ */
+/* FD の項目（種類・向き・値）。中身は kernel/fd.c だけが見る。種類が 0（空き）の項目は、何も持たない。 */
+typedef struct {
+    uint8_t kind;
+    uint8_t mode;
+    uint8_t value;
+} k_fd_entry_t;
+/* fd の項目を entry に移し、fd を空きにする。0 か、fd が 8 以上か空きなら -EBADF（entry は変えない）。 */
+int16_t k_fd_take(uint16_t fd, k_fd_entry_t *entry);
+/* entry を fd（0〜7）に置き、entry を空にする。fd の今の中身は閉じない。entry が空なら何もしない。 */
+void    k_fd_put(uint16_t fd, k_fd_entry_t *entry);
+
 /* ---- アプリの領域と、CPU に固有の入口（docs/architecture.md の AD-27、docs/abi-z80.md の 6 章）---- */
 #define K_APP_START 0x0100u /* アプリの領域の始まり（ABI v1。要件 MEM-01） */
 #define K_APP_END   0xA000u /* アプリの領域の終わりの次の番地 */

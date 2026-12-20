@@ -1,5 +1,6 @@
-// シェルの行の解析と、組み込みコマンド（help・cd・pwd・echo・reboot）を、Z80 で動かして確かめる。
-// （docs/architecture.md の 3.2、AD-18〜AD-20、AD-26。要件 SH-02〜SH-05、CMD-01、BOOT-03、BOOT-04、ERR-03、FS-01）
+// シェルの行の解析と、組み込みコマンド（help・cd・pwd・echo・reboot）と、そのリダイレクトを、Z80 で動かして確かめる。
+// （docs/architecture.md の 3.2、AD-18〜AD-20、AD-26、AD-31。要件 SH-02〜SH-05、CMD-01、BOOT-03、BOOT-04、ERR-03、
+// ERR-05、FS-01、FS-09）
 import { describe, expect, it } from 'vitest';
 import { O } from './bios';
 import { Kernel, LRX_TYPE } from './kernel';
@@ -34,6 +35,20 @@ const TREE_IMAGE = JSON.stringify({
 });
 
 const prompt = (cwd: string) => `lrex:${cwd}$ `;
+
+/** HostFS のファイルの中身（UTF-8 の文字列）。 */
+function text(machine: LrexMachine, path: string): string {
+  const result = machine.fs?.readFile(path);
+  if (result?.ok !== true) {
+    throw new Error(`readFile(${path}) failed: ${JSON.stringify(result)}`);
+  }
+  return new TextDecoder().decode(result.value);
+}
+
+/** HostFS に path が無ければ true。 */
+function missing(machine: LrexMachine, path: string): boolean {
+  return machine.fs?.stat(path).ok === false;
+}
 
 /** 1 行を打って、エコーの後に出たもの（コマンドの出力と、次のプロンプト）を返す。 */
 function run(machine: LrexMachine, text: string): string {
@@ -143,14 +158,79 @@ describe('コマンドの探し方とエラーの形（要件 SH-04、SH-05。AD
     // 実行の道は、tests/z80/program.test.ts が確かめる
   });
 
-  it('リダイレクトのある行は、Phase 4 まで Function not implemented で、実行しない', () => {
-    const machine = new LrexMachine();
-    expect(run(machine, 'echo a > out')).toBe(`echo: Function not implemented\n${PROMPT}`);
-    expect(run(machine, 'echo a>>out')).toBe(`echo: Function not implemented\n${PROMPT}`);
-    expect(run(machine, 'help < in')).toBe(`help: Function not implemented\n${PROMPT}`);
-    // 無いコマンドでも、リダイレクトのエラーが先。reboot も実行しない
-    expect(run(machine, 'nosuch > out')).toBe(`nosuch: Function not implemented\n${PROMPT}`);
-    expect(run(machine, 'reboot > out')).toBe(`reboot: Function not implemented\n${PROMPT}`);
+});
+
+describe('組み込みコマンドのリダイレクト（要件 SH-03、SH-05、FS-09、ERR-05。docs/architecture.md の AD-31）', () => {
+  const tree = () => new LrexMachine({ hostFs: hostFsWith(TREE_IMAGE) });
+
+  it('> は作るか空にして書き、>> は作るか末尾に足す。記号はどこにでも書け、出力は tty に出ない', () => {
+    const machine = tree();
+    expect(run(machine, 'echo a > /out')).toBe(PROMPT);
+    expect(run(machine, 'echo b>>/out')).toBe(PROMPT);
+    expect(run(machine, 'pwd >> /out')).toBe(PROMPT);
+    expect(run(machine, 'help > /help')).toBe(PROMPT);
+    expect(run(machine, '> /new echo x  y')).toBe(PROMPT);
+    expect(run(machine, 'echo back')).toBe(`back\n${PROMPT}`);
+    expect(text(machine, '/out')).toBe('a\nb\n/\n');
+    expect(text(machine, '/help')).toBe(HELP);
+    expect(text(machine, '/new')).toBe('x y\n');
+    expect(run(machine, 'echo s > /out')).toBe(PROMPT);
+    expect(text(machine, '/out')).toBe('s\n');
+    expect(run(machine, 'cd /home')).toBe(prompt('/home'));
+    expect(run(machine, "echo q > 'my file' < readme.txt")).toBe(prompt('/home'));
+    expect(text(machine, '/home/my file')).toBe('q\n');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('開けなければ <コマンド名>: <文> を出して実行しない。入力を先に開き、開けなければ出力を開かない', () => {
+    const machine = tree();
+    expect(run(machine, 'echo a < /nosuch > /new')).toBe(`echo: No such file or directory\n${PROMPT}`);
+    expect(run(machine, 'echo a > /new < /home')).toBe(`echo: Is a directory\n${PROMPT}`);
+    expect(missing(machine, '/new')).toBe(true);
+    expect(run(machine, 'echo a > /home')).toBe(`echo: Is a directory\n${PROMPT}`);
+    expect(run(machine, 'echo a > /dev/dip')).toBe(`echo: Invalid argument\n${PROMPT}`);
+    expect(run(machine, 'echo a > /dev/nosuch')).toBe(`echo: Invalid argument\n${PROMPT}`);
+    expect(run(machine, 'reboot < /nosuch')).toBe(`reboot: No such file or directory\n${PROMPT}`);
+    // 開いているファイルは、書くためには開けない（FS-09）。中身は変わらない
+    expect(run(machine, 'cat < /home/readme.txt > /home/readme.txt')).toBe(`cat: Resource busy\n${PROMPT}`);
+    expect(run(machine, 'cat < /home/readme.txt >> /home/readme.txt')).toBe(`cat: Resource busy\n${PROMPT}`);
+    expect(text(machine, '/home/readme.txt')).toBe('hi\n');
+    // デバイスでは、作る・空にする・追記のフラグを無視する（SC-07）
+    expect(run(machine, 'echo t >> /dev/tty < /dev/tty')).toBe(`t\n${PROMPT}`);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('開くのはコマンドを探すより先: 無いコマンドでも出力のファイルを空にする。cd は作ってから移る', () => {
+    const machine = tree();
+    expect(run(machine, 'echo old > /f')).toBe(PROMPT);
+    expect(run(machine, 'nosuch > /f')).toBe(`nosuch: No such file or directory\n${PROMPT}`);
+    expect(text(machine, '/f')).toBe('');
+    expect(run(machine, 'nosuch < /home')).toBe(`nosuch: Is a directory\n${PROMPT}`);
+    expect(run(machine, 'cd /home > /f2')).toBe(prompt('/home'));
+    expect(text(machine, '/f2')).toBe('');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('reboot > f は、f を空にしてから起動し直す（起動の RESET がハンドルを閉じる）', () => {
+    const machine = tree();
+    expect(run(machine, 'echo old > /f')).toBe(PROMPT);
+    expect(run(machine, 'reboot > /f')).toBe(BOOTED);
+    expect(text(machine, '/f')).toBe('');
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('FD 0・1 を閉じたまま始まった行でも、FD 0・1 に置き、後始末で閉じたまま戻す', () => {
+    const machine = tree();
+    const k = new Kernel(machine);
+    expect(k.close(0)).toBe(0);
+    expect(k.close(1)).toBe(0);
+    expect(run(machine, 'echo a > /out < /home/readme.txt')).toBe(PROMPT);
+    expect(text(machine, '/out')).toBe('a\n');
+    expect(run(machine, 'echo b')).toBe(`echo: Bad file descriptor\n${PROMPT}`);
+    expect(machine.fs?.handles()).toEqual([]);
+    expect(k.open('/dev/null', O.READ)).toBe(0);
+    expect(k.open('/dev/null', O.WRITE)).toBe(1);
+    expect(k.open('/dev/null', O.READ)).toBe(3);
   });
 });
 
@@ -255,14 +335,6 @@ describe('組み込みコマンドの出力の道（docs/architecture.md の AD-
     expect(k.open(path, O.WRITE | O.CREATE | O.TRUNC)).toBe(fd);
   }
 
-  function text(machine: LrexMachine, path: string): string {
-    const result = machine.fs?.readFile(path);
-    if (result?.ok !== true) {
-      throw new Error(`readFile(${path}) failed: ${JSON.stringify(result)}`);
-    }
-    return new TextDecoder().decode(result.value);
-  }
-
   it('出力は FD 1 に書く（ファイルには LF のまま入り、コンソールにはプロンプトだけが出る）', () => {
     const machine = new LrexMachine({ hostFs: hostFsWith(TREE_IMAGE) });
     const k = new Kernel(machine);
@@ -283,11 +355,11 @@ describe('組み込みコマンドの出力の道（docs/architecture.md の AD-
     expect(run(machine, 'cd /nosuch')).toBe(PROMPT);
     expect(run(machine, 'echo "x')).toBe(PROMPT);
     expect(run(machine, 'nosuch')).toBe(PROMPT);
-    expect(run(machine, 'echo a > out')).toBe(PROMPT);
+    expect(run(machine, 'echo a < /nosuch')).toBe(PROMPT);
     expect(k.close(2)).toBe(0);
     expect(text(machine, '/err')).toBe(
       'cd: No such file or directory\nlrex: unterminated quote\nnosuch: No such file or directory\n' +
-        'echo: Function not implemented\n',
+        'echo: No such file or directory\n',
     );
     expect(machine.fs?.handles()).toEqual([]);
   });

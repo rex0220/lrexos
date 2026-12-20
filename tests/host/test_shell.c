@@ -5,6 +5,7 @@
  * 要件 BOOT-01〜BOOT-04、SH-02〜SH-05、CMD-01、ERR-03、FS-01、BSP-05（共通の部分が、別の BIOS でも動く）。
  * 組み込みコマンドの出力の道（FD 1・FD 2。AD-26）は、FD を差し替えて、組み込みコマンドを直接呼んで確かめる。
  * 外部コマンド（AD-28。要件 SH-04、SH-06、EXE-04）は、小さな LRX を置き、アプリの代わりの関数で確かめる。
+ * リダイレクト（AD-31。要件 SH-03、SH-05、FS-09、ERR-05）は、組み込みコマンドと、アプリの代わりで確かめる。
  * LRX の検査そのものは test_program.c が確かめる。
  */
 #include <lrexos/errno.h>
@@ -313,29 +314,6 @@ TEST(quoted_command_name)
                        "my cmd: I/O error\r\n" PROMPT);
 }
 
-/* ---- リダイレクト（要件 SH-03。Phase 1 の仮の動き: 実行しない）---- */
-
-TEST(redirection_is_not_implemented_yet)
-{
-    CHECK_INT(session("echo a > out\recho b>>out\rhelp < in\r"), BIOS_TEST_WAITING);
-    CHECK_SHELL(PROMPT "echo a > out\r\n"
-                       "echo: Function not implemented\r\n"
-                PROMPT "echo b>>out\r\n"
-                       "echo: Function not implemented\r\n"
-                PROMPT "help < in\r\n"
-                       "help: Function not implemented\r\n" PROMPT);
-}
-
-TEST(redirection_is_checked_before_the_command)
-{
-    /* 無いコマンドでも、リダイレクトのエラーが先（要件 ERR-05）。reboot も実行しない */
-    CHECK_INT(session("nosuch > out\rreboot > out\r"), BIOS_TEST_WAITING);
-    CHECK_SHELL(PROMPT "nosuch > out\r\n"
-                       "nosuch: Function not implemented\r\n"
-                PROMPT "reboot > out\r\n"
-                       "reboot: Function not implemented\r\n" PROMPT);
-}
-
 /* ---- 行の誤り（要件 SH-02、SH-03、AD-18）---- */
 
 TEST(line_errors_are_reported_and_nothing_runs)
@@ -588,7 +566,8 @@ TEST(break_keeps_the_current_directory)
 enum {
     APP_PRINT_ARGS, /* 引数を 1 行に 1 つ、FD 1 に書いて、app_status を返す */
     APP_EXIT_EINTR, /* Ctrl-C で終わったときと同じに、program_exit(-EINTR) */
-    APP_CHANGE_FDS  /* FD 1 を閉じて /out を開き、/home/readme.txt を開いたまま返す */
+    APP_CHANGE_FDS, /* FD 1 を閉じて /out を開き、/home/readme.txt を開いたまま返す */
+    APP_COPY_INPUT  /* FD 0 を終わりまで読んで、FD 1 に書く（FD 0 を tty にしたままでは使わない） */
 };
 static int      app_mode;
 static uint16_t app_status;
@@ -612,6 +591,14 @@ static uint16_t shell_app(uint16_t argc, uint16_t argv)
         (void)k_open("/home/readme.txt", O_READ);
         (void)shell_write(1, "to file\n");
         return 0;
+    case APP_COPY_INPUT: {
+        uint8_t buf[8];
+        int16_t length;
+        while ((length = k_read(0, buf, sizeof buf)) > 0) {
+            (void)k_write(1, buf, (uint16_t)length);
+        }
+        return 0;
+    }
     default:
         for (index = 0; index < argc; index++) {
             const char *arg = (const char *)K_APP_PTR(peek16((uint16_t)(argv + index * 2u)));
@@ -644,8 +631,8 @@ static void put_program(const char *path)
     bios_test_fs_put(path, lrx, sizeof lrx);
 }
 
-/* HostFS がある状態（make_tree の木と、/bin/hello）で起動して、text を打つ。 */
-static int session_bin(int mode, const char *text)
+/* HostFS がある状態（make_tree の木と、/bin/hello）を用意する（起動はしない）。 */
+static void prepare_bin(int mode)
 {
     bios_test_reset();
     bios_test_set_storage(0, 1);
@@ -655,6 +642,12 @@ static int session_bin(int mode, const char *text)
     bios_test_set_app(shell_app);
     app_mode = mode;
     app_status = 0;
+}
+
+/* prepare_bin の状態で起動して、text を打つ。 */
+static int session_bin(int mode, const char *text)
+{
+    prepare_bin(mode);
     bios_test_type(text);
     return boot();
 }
@@ -818,6 +811,275 @@ TEST(fds_are_restored_after_an_external_command)
     CHECK_FILE("/out", "to file\n");
     CHECK_INT(bios_test_fs_open_handles(), 0);
     CHECK_INT(k_open("/dev/null", O_READ), 3);
+}
+
+/* ---- リダイレクト（要件 SH-03、SH-05、FS-09、ERR-05。AD-31）---- */
+
+/* path が無ければ 1 */
+#define CHECK_NO_FILE(path) CHECK(bios_test_fs_type(path) == 0)
+
+TEST(redirect_the_output_of_builtins)
+{
+    /* > は作るか空にして書き、>> は作るか末尾に足す。記号はどこに書いてもよく、前後の空白は無くてもよい。
+     * コンソールには何も出ず、次の行の出力は tty に戻る */
+    CHECK_INT(session_fs("echo a > /out\r"
+                         "echo b>>/out\r"
+                         "pwd >> /out\r"
+                         "help > /help\r"
+                         "> /new echo x  y\r"
+                         "echo z >>/new2\r"
+                         "echo back\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a > /out\r\n"
+                PROMPT "echo b>>/out\r\n"
+                PROMPT "pwd >> /out\r\n"
+                PROMPT "help > /help\r\n"
+                PROMPT "> /new echo x  y\r\n"
+                PROMPT "echo z >>/new2\r\n"
+                PROMPT "echo back\r\n"
+                       "back\r\n" PROMPT);
+    CHECK_FILE("/out", "a\nb\n/\n");
+    CHECK_FILE("/help", HELP_LF);
+    CHECK_FILE("/new", "x y\n");
+    CHECK_FILE("/new2", "z\n");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_truncates_and_takes_quoted_and_relative_names)
+{
+    /* > は前の中身を消す。名前は引用符で空白を含められる。相対パスはカレントディレクトリから */
+    CHECK_INT(session_fs("echo long-line > /out\recho s > /out\rcd /home\recho q > 'my file'\recho r>>\"my file\"\r"),
+              BIOS_TEST_WAITING);
+    CHECK_FILE("/out", "s\n");
+    CHECK_FILE("/home/my file", "q\nr\n");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_the_input_of_builtins)
+{
+    /* 組み込みコマンドは標準入力を読まないが、開いて、後始末で閉じる */
+    CHECK_INT(session_fs("echo a < /home/readme.txt\rpwd</home/readme.txt\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a < /home/readme.txt\r\n"
+                       "a\r\n"
+                PROMPT "pwd</home/readme.txt\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_OPEN), 2);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_CLOSE), 2);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_errors_run_nothing)
+{
+    /* 開けなければ <コマンド名>: <文> を出し、実行しない。入力を先に開き（書いた順によらない）、
+     * 開けなければ出力を開かない（ERR-05） */
+    CHECK_INT(session_fs("echo a < /nosuch\r"
+                         "echo a > /nosuch/out\r"
+                         "echo a > /home\r"
+                         "echo a > ''\r"
+                         "echo a < /nosuch > /new\r"
+                         "echo a > /new < /home\r"
+                         "echo a >> /new < /home/readme.txt/x\r"
+                         "cd /home < /nosuch\r"
+                         "reboot < /nosuch\r"
+                         "pwd\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a < /nosuch\r\n"
+                       "echo: No such file or directory\r\n"
+                PROMPT "echo a > /nosuch/out\r\n"
+                       "echo: No such file or directory\r\n"
+                PROMPT "echo a > /home\r\n"
+                       "echo: Is a directory\r\n"
+                PROMPT "echo a > ''\r\n"
+                       "echo: No such file or directory\r\n"
+                PROMPT "echo a < /nosuch > /new\r\n"
+                       "echo: No such file or directory\r\n"
+                PROMPT "echo a > /new < /home\r\n"
+                       "echo: Is a directory\r\n"
+                PROMPT "echo a >> /new < /home/readme.txt/x\r\n"
+                       "echo: Not a directory\r\n"
+                PROMPT "cd /home < /nosuch\r\n"
+                       "cd: No such file or directory\r\n"
+                PROMPT "reboot < /nosuch\r\n"
+                       "reboot: No such file or directory\r\n"
+                PROMPT "pwd\r\n"
+                       "/\r\n" PROMPT);
+    CHECK_NO_FILE("/new");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_one_writer)
+{
+    /* 開いているファイルは、書くためには開けない（FS-09）: 入力を開いた後の出力が EBUSY で、中身は変わらない */
+    CHECK_INT(session_fs("cat < /home/readme.txt > /home/readme.txt\r"
+                         "cat < /home/readme.txt >> /home/readme.txt\r"
+                         "echo a >> home/readme.txt < /home/../home/readme.txt\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "cat < /home/readme.txt > /home/readme.txt\r\n"
+                       "cat: Resource busy\r\n"
+                PROMPT "cat < /home/readme.txt >> /home/readme.txt\r\n"
+                       "cat: Resource busy\r\n"
+                PROMPT "echo a >> home/readme.txt < /home/../home/readme.txt\r\n"
+                       "echo: Resource busy\r\n" PROMPT);
+    CHECK_FILE("/home/readme.txt", "hi\n");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_before_looking_for_the_command)
+{
+    /* 開くのはコマンドを探すより先: 無いコマンドでも、出力のファイルを作るか空にし、入力は開いて閉じる。
+     * cd も、出力のファイルを作ってから移る */
+    CHECK_INT(session_fs("echo old > /f\rnosuch > /f\rnosuch < /home/readme.txt\rnosuch < /home\rcd /home > /f2\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo old > /f\r\n"
+                PROMPT "nosuch > /f\r\n"
+                       "nosuch: No such file or directory\r\n"
+                PROMPT "nosuch < /home/readme.txt\r\n"
+                       "nosuch: No such file or directory\r\n"
+                PROMPT "nosuch < /home\r\n"
+                       "nosuch: Is a directory\r\n"
+                PROMPT "cd /home > /f2\r\n" PROMPT_HOME);
+    CHECK_FILE("/f", "");
+    CHECK_FILE("/f2", "");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(reboot_with_a_redirection)
+{
+    /* reboot > f は、f を作るか空にしてから、開いたまま起動し直す。起動の接続（RESET）がハンドルを閉じる */
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    make_tree();
+    bios_test_type("echo old > /f\rreboot > /f\r");
+    CHECK_INT(boot(), BIOS_TEST_REBOOT);
+    CHECK_FILE("/f", "");
+    CHECK_INT(bios_test_fs_open_handles(), 1);
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_without_storage_and_to_devices)
+{
+    /* HostFS が無い: ファイルは EIO。/dev はカーネルが答える。デバイスでは、作る・空にする・追記のフラグを
+     * 無視する（SC-07）。向きが無ければ EINVAL。/dev の中に作れない（4.1 の表） */
+    CHECK_INT(session("echo a > /out\r"
+                      "echo b > /dev/tty\r"
+                      "echo c >> /dev/tty < /dev/tty\r"
+                      "echo d > /dev/null\r"
+                      "echo e > /dev/dip\r"
+                      "echo f < /dev/led\r"
+                      "echo g > /dev\r"
+                      "echo h > /dev/nosuch\r"
+                      "echo i < /dev/nosuch\r"
+                      "echo j < /out\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a > /out\r\n"
+                       "echo: I/O error\r\n"
+                PROMPT "echo b > /dev/tty\r\n"
+                       "b\r\n"
+                PROMPT "echo c >> /dev/tty < /dev/tty\r\n"
+                       "c\r\n"
+                PROMPT "echo d > /dev/null\r\n"
+                PROMPT "echo e > /dev/dip\r\n"
+                       "echo: Invalid argument\r\n"
+                PROMPT "echo f < /dev/led\r\n"
+                       "echo: Invalid argument\r\n"
+                PROMPT "echo g > /dev\r\n"
+                       "echo: Is a directory\r\n"
+                PROMPT "echo h > /dev/nosuch\r\n"
+                       "echo: Invalid argument\r\n"
+                PROMPT "echo i < /dev/nosuch\r\n"
+                       "echo: No such file or directory\r\n"
+                PROMPT "echo j < /out\r\n"
+                       "echo: I/O error\r\n" PROMPT);
+}
+
+TEST(redirect_write_errors_of_builtins)
+{
+    /* 出力のファイルへの書き込みの誤りは、FD 2（tty のまま）に出す（AD-26）。空きが 3 バイト（readme の外に） */
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    make_tree();
+    bios_test_fs_set_capacity(3 + 3);
+    bios_test_type("echo ab cd > /out\recho ok\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo ab cd > /out\r\n"
+                       "echo: No space left on device\r\n"
+                PROMPT "echo ok\r\n"
+                       "ok\r\n" PROMPT);
+    CHECK_FILE("/out", "ab ");
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_close_errors_are_not_shown)
+{
+    /* 後始末の CLOSE のエラーは出さない（AD-06、SC-17）。FD は空いて、次の行は tty に出る。HostFS のハンドルは
+     * 残り（要件 EXE-06 の例外）、書き手が残るので、同じファイルは開けない。reboot で回復する */
+    bios_test_reset();
+    bios_test_set_storage(0, 1);
+    make_tree();
+    bios_test_fs_inject(BIOS_TEST_FS_CLOSE, 0, -EIO);
+    bios_test_type("echo a > /out\recho b\recho c > /out\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "echo a > /out\r\n"
+                PROMPT "echo b\r\n"
+                       "b\r\n"
+                PROMPT "echo c > /out\r\n"
+                       "echo: Resource busy\r\n" PROMPT);
+    CHECK_FILE("/out", "a\n");
+    CHECK_INT(bios_test_fs_open_handles(), 1);
+}
+
+TEST(redirect_external_commands)
+{
+    /* 外部コマンドにも効く: 入力は FD 0、出力は FD 1。名前は引数に数えない。終わったら tty に戻り、何も残らない */
+    CHECK_INT(session_bin(APP_COPY_INPUT,
+                          "hello < /home/readme.txt > /out\r"
+                          "hello >> /out < /home/readme.txt\r"
+                          "hello < /home/readme.txt\r"),
+              BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello < /home/readme.txt > /out\r\n"
+                PROMPT "hello >> /out < /home/readme.txt\r\n"
+                PROMPT "hello < /home/readme.txt\r\n"
+                       "hi\r\n" PROMPT);
+    CHECK_FILE("/out", "hi\nhi\n");
+    CHECK_INT(bios_test_program()->calls, 3);
+    CHECK_INT(bios_test_program()->argc, 1);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+    CHECK_INT(session_bin(APP_PRINT_ARGS, "hello a > /out b\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello a > /out b\r\n" PROMPT);
+    CHECK_FILE("/out", "hello\na\nb\n");
+    CHECK_INT(bios_test_program()->argc, 3);
+}
+
+TEST(redirect_onto_the_program_itself)
+{
+    /* hello > /bin/hello: シェルが /bin/hello を空にした後、ローダーの open が EBUSY（syscall.md の 10 章） */
+    CHECK_INT(session_bin(APP_PRINT_ARGS, "hello > /bin/hello\rhello\r"), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello > /bin/hello\r\n"
+                       "hello: Resource busy\r\n"
+                PROMPT "hello\r\n"
+                       "hello: Exec format error\r\n" PROMPT);
+    CHECK_FILE("/bin/hello", "");
+    CHECK_INT(bios_test_program()->calls, 0);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+TEST(redirect_failure_after_the_input)
+{
+    /* 入力を開いた後に出力を開けない: 文を出して実行せず、開いた入力も閉じる（3.2。B.2 の 2-C05） */
+    prepare_bin(APP_PRINT_ARGS);
+    bios_test_fs_inject(BIOS_TEST_FS_OPEN, 1, -EIO); /* 2 回目の OPEN（出力） */
+    bios_test_type("hello < /home/readme.txt > /out\rhello < /home/readme.txt > /nosuch/out\rhello\r");
+    CHECK_INT(boot(), BIOS_TEST_WAITING);
+    CHECK_SHELL(PROMPT "hello < /home/readme.txt > /out\r\n"
+                       "hello: I/O error\r\n"
+                PROMPT "hello < /home/readme.txt > /nosuch/out\r\n"
+                       "hello: No such file or directory\r\n"
+                PROMPT "hello\r\n"
+                       "hello\r\n" PROMPT);
+    CHECK_NO_FILE("/out");
+    CHECK_INT(bios_test_program()->calls, 1);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
 }
 
 /* ---- 出力の道（AD-26）: FD 1・FD 2 を差し替えて、組み込みコマンドを直接呼ぶ ---- */
@@ -1019,8 +1281,6 @@ int main(void)
     RUN(unknown_command_with_storage_is_not_found);
     RUN(command_names_are_case_sensitive_and_exact);
     RUN(quoted_command_name);
-    RUN(redirection_is_not_implemented_yet);
-    RUN(redirection_is_checked_before_the_command);
     RUN(line_errors_are_reported_and_nothing_runs);
     RUN(reboot_in_a_bad_line_does_not_run);
     RUN(reboot_calls_the_bios);
@@ -1046,6 +1306,19 @@ int main(void)
     RUN(exit_codes_are_not_shown);
     RUN(interrupted_program_prints_nothing);
     RUN(fds_are_restored_after_an_external_command);
+    RUN(redirect_the_output_of_builtins);
+    RUN(redirect_truncates_and_takes_quoted_and_relative_names);
+    RUN(redirect_the_input_of_builtins);
+    RUN(redirect_errors_run_nothing);
+    RUN(redirect_one_writer);
+    RUN(redirect_before_looking_for_the_command);
+    RUN(reboot_with_a_redirection);
+    RUN(redirect_without_storage_and_to_devices);
+    RUN(redirect_write_errors_of_builtins);
+    RUN(redirect_close_errors_are_not_shown);
+    RUN(redirect_external_commands);
+    RUN(redirect_onto_the_program_itself);
+    RUN(redirect_failure_after_the_input);
     RUN(builtins_write_to_fd_1);
     RUN(builtin_run_tells_other_names);
     RUN(builtins_write_the_rest_after_short_writes);

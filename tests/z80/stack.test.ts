@@ -60,7 +60,12 @@ const SCENES: readonly (readonly [string, (machine: LrexMachine) => void])[] = [
   ['echo (16 arguments)', (machine) => void machine.line('echo 1 2 3 4 5 6 7 8 9 a b c d e f')],
   ['echo (127 characters, quotes)', (machine) => void machine.line(`echo "${'x'.repeat(60)}" '${'y'.repeat(57)}'`)],
   ['unknown command', (machine) => void machine.line('nosuch')],
-  ['redirection (not implemented)', (machine) => void machine.line('echo a > out')],
+  ['redirection (echo > file, >> file, < file)', (machine) => {
+    machine.line('echo a > out');
+    machine.line('echo b >> out');
+    machine.line('pwd < out');
+  }],
+  ['redirection (open error)', (machine) => void machine.line('echo a < nosuch > out')],
   ['line error: unterminated quote', (machine) => void machine.line('echo "abc')],
   ['line error: too many redirections', (machine) => void machine.line('echo a > b > c')],
   ['line error: missing file name', (machine) => void machine.line('echo a >')],
@@ -322,6 +327,7 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
         machine.line('ls /nosuch');
       }],
       ['command: cat (1,300 B, 2 files)', () => void machine.line('cat /home/data /home/readme.txt')],
+      ['command: cat < file > file', () => void machine.line('cat < /home/data > /home/copy')],
       ['command: cat (tty until Ctrl-D)', () => {
         machine.line('cat');
         machine.line('a line for cat');

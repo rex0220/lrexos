@@ -1302,3 +1302,37 @@ Phase 4（v0.4.0）の lrexos のコードと文書を書きました。Z80-Lens
 2. 「選んだ点」への意見（担当の行）
 3. 確かめたが問題が無かった主な点
 4. Phase 4 を閉じて（v0.4.0）、Phase 5a に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）
+
+## Phase 4 のコードの再レビュー
+
+前回のレビュー（`architecture.md` 付録 B.30。T1〜T4 で Major 4・Minor 13）の指摘を、すべて反映しました。反映は、Step 5 とまとめてコミット `d9a7fcc` にしました（前回の対象の Step 5 はコミットする前の作業ツリーだったので、反映だけの差分はありません）。何をどこで直したかは、付録 B.30 の表の「裁定」と「反映先」の列にあります。新しい指摘の ID は `E1-M01` のように付けてください。
+
+- 設計書の版: `architecture.md` 0.53、`syscall.md` 0.24、`manual.md` 0.2、`requirements.md` 0.20。裁定と、Claude が確かめたこと（直す前の形を一時に作ると、足したテストが失敗すること）は、付録 B.30 にあります。OS とコマンドのコードは変えていません（`git diff 366faf7 d9a7fcc -- arch boards kernel fs shell include libc commands apps Makefile tools` は空）。
+- 手元で通っている確認（書いた側の実測。`make clean` から作り直した後）: `make`（OS のコードと定数 11,048 B、変数 918 B）、`make check`、`make test-host`（9 本。5,160 の確認。ASan と UBSan を付けても通る）、`make test-apps link`、`npm run typecheck`、`npx vitest run`（Vitest 18 ファイル・794 件）。スタックの最大は OS 97 B・アプリ 74 B（付録 C.4）。
+- 道具と、読み出し専用の環境での確かめ方は、「Phase 4 のコードレビュー」と同じです。`build/`・`obj/` は、今のソースから作り直してあります。
+
+### 見てほしいこと
+
+1. 前回の 17 件が、それぞれ解決したか（解決・一部・未解決）。
+2. 直しが、新しい誤りを持ち込んでいないか。特に、操作マニュアルに足した文が、要件と設計書（SH-07、FS-09、SC-19、SC-29、AD-23、AD-31）と合っているか。利用者が読んで、誤って理解する書き方が無いか。
+3. 足したテストが、直す前の形で失敗するか（Claude は、直す前の形を一時に作って確かめた。付録 B.30）。テストが、直した実装の写しになっていないか。テストの道具（`callReturn`、FD 2 の差し替え、`source`、`examples`・`withoutNextPrompt`）が、確かめたつもりで確かめない場合が無いか。
+
+### 単位 E1: 前回の 17 件の反映
+
+対象: `tests/z80/commands.test.ts`（パイプの書き込みの記録 `recordCatWrites`、SC-29 の `.pipe0`、Ctrl-C のテストの名前、`cp` の閉じる順と `cp a b > b`）・`commands.ts`（`callReturn`）、`tests/host/test_shell.c`（消せなかった一時ファイルの UNLINK の数）、`tests/z80/text-commands.test.ts`（`hexdump c missing > /dev/led`、`wc` のテストの名前）、`tests/z80/stack.test.ts`（場面の分け方）、`tests/z80/errors.test.ts`・`manual.test.ts`、`docs/manual.md`（3.2・4.1・4.2・6 章・7 章）、`docs/architecture.md` の AD-33・AD-34・6.1・13 章・付録 C.4・付録 B.30、`docs/syscall.md` SC-28・10 章。照らす相手: 付録 B.30 の表、要件 SH-05・SH-07・FS-05・FS-06・FS-09・ERR-03〜ERR-05・TST-02 の 11、`syscall.md` SC-15・SC-19・SC-21・SC-25〜SC-29。
+
+1. **パイプの書き込み**（T1-M01）: `cat` の `write` の長さと戻り値の記録が、1 MiB をまたぐ・ちょうど届く・FS の空きをまたぐ場合に、短い書き込みの後の ENOSPC まで確かめるか。`callReturn` は、呼ぶ側の関数の中の `CALL` 命令を探す。ほかの段のアプリも `0x0100` に置かれるので、記録が別の段で動いて、誤った値を拾わないか。
+2. **SC-29 と一時ファイル**（T1-m01・T1-m02）: 入力の `.pipe0` を読むために開けること、FD 0 を閉じた後の `unlink` が EBUSY になることを確かめるか。ホストの UNLINK の数が、印の消し忘れ（守りによる EBUSY）と、FS による EBUSY を見分けるか。
+3. **Break の分担**（T1-m03）: 6.1 とテストの名前が、実際に止める場所に合うか。
+4. **`cp`**（T2-m01・T2-m02）: アプリの `_close` の差し替えで、閉じる順と、先の `close` が失敗したときに元を閉じないことを確かめるか。`cp a b > b` の後の `a` と `b`。
+5. **`hexdump`・`wc`・スタック**（T3-m01〜m03）: SC-28 に足した文が、実装と SC-21 に合うか。スタックの場面の値と、付録 C.4 の表が合うか。
+6. **操作マニュアル**（T4-M01・T4-M02・T4-m02〜m04）: 足した文と 2 つの例（`cp n.txt > n.txt`、`echo a | rm /tmp/.pipe0`）が、実際の動きと要件に合うか。SH-07 の「v1.0 の動き」と「約束しない」の分け方を、マニュアルが正しく写しているか。
+7. **マニュアルのテスト**（T4-M03・T4-m01）: `examples()` が、書き方の誤りを残らず失敗にし、正しい書き方を断らないか。`withoutNextPrompt` が、改行で終わらない出力の一部を除かないか。
+8. **エラーの表示のテスト**（T4-m05）: FD 2 を `/home/err` に替えるテストが、表のすべての行で、文を FD 2 に出したことを確かめるか。`source` の分け方（名前の部分と文の部分）が、誤った文を通さないか。AD-33 の理由と 13 章の行。
+
+### 出し方（Phase 4 のコードの再レビュー）
+
+1. 反映の判定の表（前回の 17 件ごとに、解決・一部・未解決）
+2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり）
+3. 確かめたが問題が無かった主な点
+4. Phase 4 を閉じて（v0.4.0）、Phase 5a に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）

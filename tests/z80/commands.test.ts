@@ -609,6 +609,15 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
     expect(machine.fs?.handles()).toEqual([]);
   });
 
+  it('守るのは、シェルがその行で作った一時ファイルだけ。同じ形の名前の利用者のファイルは、段のコマンドで消せる（SC-29。manual.md 4.2。Codex E1-C01）', () => {
+    const fs = pipes({ '/tmp/.pipe0': bytes('user0'), '/bin/rm': cApp('bin', 'rm').lrx });
+    const machine = boot(fs);
+    // シェルは .pipe1 を作って守る。rm が指す .pipe0 は利用者のファイルなので、消える
+    expect(runWithStatus(machine, 'echo a | rm /tmp/.pipe0')).toEqual({ output: PROMPT, status: 0 });
+    expect(tmpNames(fs)).toEqual([]);
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
   it('.pipe0〜.pipe7 があれば、4 段の行は .pipe8・.pipe9・.pipe8。.pipe0〜.pipe8 があれば、2 段目で File exists', () => {
     const users = (last: number) =>
       Object.fromEntries(Array.from({ length: last + 1 }, (_, number) => [`/tmp/.pipe${number}`, bytes(`user${number}`)]));

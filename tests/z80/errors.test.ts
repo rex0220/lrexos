@@ -43,19 +43,38 @@ function outFile(machine: LrexMachine, path = OUT): string | undefined {
   return read?.ok === true ? new TextDecoder().decode(read.value) : undefined;
 }
 
+/** 行の段ごとのコマンドの名前（リダイレクトの記号と名前を除いた最初の語。`""` は空）。行の誤りの行にも使う。 */
+function stageCommands(line: string): string[] {
+  const commands: string[] = [];
+  for (const stage of line.split('|')) {
+    const words = stage.split(' ').filter((word) => word !== '');
+    for (let index = 0; index < words.length; index++) {
+      const word = words[index] ?? '';
+      if (word === '<' || word === '>' || word === '>>') {
+        index++;
+        continue;
+      }
+      commands.push(word === '""' ? '' : word);
+      break;
+    }
+  }
+  return commands;
+}
+
 /**
  * 文の出所（AD-33 の表の種類）。名前の部分と文の部分に分け、文の部分は ERRTEXT・PARSE_TEXT・固定の部分から、
- * 名前の部分は、打った行の語（`""` は空）か、`/bin/<名前>` の名前から来ていることを確かめる。当たらなければ 'bad'。
+ * 名前の部分は、打った行の段のコマンドの名前か、その `/bin/<名前>` の名前から来ていることを確かめる（ファイルの
+ * 名前などのほかの語は認めない。Codex E1-m01）。段を断る文の名前は、段のコマンドのうち cd・reboot だけ。当たらなければ 'bad'。
  */
 function source(message: string, line: string): 'parse' | 'refused' | 'pipe' | 'name' | 'bad' {
-  const words = line.split(' ').map((word) => (word === '""' ? '' : word));
-  const names = [...words, ...words.filter((word) => word.startsWith('/bin/')).map((word) => word.slice(5))];
+  const commands = stageCommands(line);
+  const names = [...commands, ...commands.filter((word) => word.startsWith('/bin/')).map((word) => word.slice(5))];
   if (message.startsWith('lrex: ') && PARSE_TEXT.includes(message.slice(6))) {
     return 'parse';
   }
-  const refused = /^lrex: (.*): not allowed in a pipeline$/.exec(message);
-  if (refused !== null) {
-    return names.includes(refused[1] ?? '') ? 'refused' : 'bad';
+  const refused = /^lrex: (.*): not allowed in a pipeline$/.exec(message)?.[1];
+  if (refused !== undefined) {
+    return (refused === 'cd' || refused === 'reboot') && commands.includes(refused) ? 'refused' : 'bad';
   }
   if (message.startsWith('lrex: pipe: ') && ERRTEXT.includes(message.slice(12))) {
     return 'pipe';
@@ -201,5 +220,15 @@ describe('エラーの表示の一覧（docs/architecture.md の AD-33。要件 
     expect(source('cat: Unknown text', 'cat')).toBe('bad');
     expect(source('lrex: pipe: Unknown text', 'a | b')).toBe('bad');
     expect(source('lrex: ls: not allowed in a pipeline', 'cd | cat')).toBe('bad');
+    // 名前の部分は、段のコマンドの名前だけ（Codex E1-m01）
+    expect(source('/nosuch: No such file or directory', '/bin/cat /nosuch')).toBe('bad');
+    expect(source('lrex: cat: not allowed in a pipeline', 'cd | cat')).toBe('bad');
+    expect(source('lrex: cd: not allowed in a pipeline', 'ls | cat /home/cd')).toBe('bad');
+    expect(source('out: Is a directory', 'echo a > out')).toBe('bad');
+    expect(source('echo: Is a directory', '> out echo a')).toBe('name');
+    expect(source('cat: No such file or directory', 'nosuch < f | cat > out')).toBe('name');
+    expect(stageCommands('nosuch < /home/nosuch | /bin/cat > /home/out')).toEqual(['nosuch', '/bin/cat']);
+    expect(stageCommands('"" > /home/out')).toEqual(['']);
+    expect(stageCommands('> /home/out')).toEqual([]);
   });
 });

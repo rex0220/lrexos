@@ -6,9 +6,11 @@
 //   `lrex: <文>` の形のエラーの文とは見分けられる）。最後の行の後に出る、次のプロンプトは比べない。次のプロンプトは、
 //   OS の `path_cwd` から作った 1 行として、出力の終わりにあることを確かめてから除く（Codex T4-m01）。
 // - 枠の直前の行の `<!-- manual-test: dip=<値> led=<値> -->` は、起動の後に DIP スイッチを置く値と、枠の後の LED の値。
-// - 確かめずに通すことが無いように、書き方の誤りは失敗にする（Codex T4-M03）: `console` の枠の始まりは、
-//   ちょうど ```` ```console ```` の行（後ろの空白や、ほかの語も認めない）、終わりは、ちょうど ```` ``` ```` の行。
-//   注は、`dip`・`led` の片方か両方を 1 回ずつ、0〜255 の 10 進（先頭の 0 なし）で書き、次の行が枠の始まりであること。
+// - 確かめずに通すことが無いように、書き方の誤りは失敗にする（Codex T4-M03・E1-M01）。枠は、Markdown（CommonMark）の
+//   囲みの枠の決まりで見つける。`console` の枠の始まりは、ちょうど ```` ```console ```` の行、終わりは、ちょうど
+//   ```` ``` ```` の行（枠の中の `~~~` などは出力）。ほかの枠は飛ばし、閉じていない枠と、ほかの枠の中の `console` の
+//   枠らしい行は誤り。枠の外の HTML のコメントは、行の全体が 1 つの注のものだけを認める。注は、`dip`・`led` の片方か
+//   両方を 1 回ずつ、0〜255 の 10 進（先頭の 0 なし）で書き、次の行が `console` の枠の始まりであること。
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Kernel } from './kernel';
@@ -19,12 +21,23 @@ const MANUAL = readFileSync(new URL('../../docs/manual.md', import.meta.url), 'u
 
 /** プロンプトと、打つ行 */
 const PROMPT_LINE = /^lrex:(\/[^$]*)\$ (.+)$/;
-/** 枠の始まりらしい行（字下げや、後ろの文字があっても、ここで拾って、ちょうどの形でなければ失敗にする） */
+/** `console` の枠の始まりらしい行（字下げや後ろの文字があっても拾い、ちょうどの形でなければ失敗にする） */
 const CONSOLE_LIKE = /^\s*(`{3,}|~{3,})\s*console/;
-/** 枠の終わりらしい行 */
-const FENCE_LIKE = /^\s*(`{3,}|~{3,})/;
-/** 注らしい行 */
-const NOTE_LIKE = /^\s*<!--\s*manual-test/;
+/** 囲みの枠の始まり（CommonMark: 字下げ 0〜3、3 つ以上の ` か ~、情報の文字列） */
+const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** 注の行 */
+const NOTE_LINE = /^<!-- manual-test: (.+) -->$/;
+
+/** fence で始まった枠を閉じる行か（字下げ 0〜3、同じ文字が同じ数以上、後ろは空白だけ。CommonMark） */
+function closes(line: string, fence: string): boolean {
+  const run = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+  return run !== undefined && run[0] === fence[0] && run.length >= fence.length;
+}
+
+/** 行から、` で囲んだコードを除く（その中の `<!--` は、コメントではない） */
+function withoutCode(line: string): string {
+  return line.replace(/(`+)[^`]*?(?:`(?!`)[^`]*?)*?\1(?!`)/g, '');
+}
 
 interface Example {
   /** 枠の始まりの行（1 から数える） */
@@ -62,33 +75,48 @@ function withoutNextPrompt(transcript: string, cwd: string): string | undefined 
 function examples(markdown: string): Example[] {
   const lines = markdown.split('\n');
   const found: Example[] = [];
+  /** 注の値（キーは、注の次の行の番号） */
+  const notes = new Map<number, { dip?: number; led?: number }>();
   for (let index = 0; index < lines.length; index++) {
     const current = lines[index] ?? '';
-    if (NOTE_LIKE.test(current)) {
-      const options = /^<!-- manual-test: (.+) -->$/.exec(current)?.[1];
+    const where = `line ${index + 1}`;
+    if (CONSOLE_LIKE.test(current) && current !== '```console') {
+      throw new Error(`${where}: write a console block as exactly \`\`\`console`);
+    }
+    const open = OPEN_FENCE.exec(current);
+    if (open !== null && !(open[1]?.[0] === '`' && (open[2] ?? '').includes('`'))) {
+      const fence = open[1] ?? '';
+      let end = index + 1;
+      while (end < lines.length && !closes(lines[end] ?? '', fence)) {
+        end++;
+      }
+      if (end >= lines.length) {
+        throw new Error(`${where}: the block is not closed`);
+      }
+      if (current === '```console') {
+        if (lines[end] !== '```') {
+          throw new Error(`${where}: close the console block by exactly \`\`\``);
+        }
+        found.push({ line: index + 1, text: lines.slice(index + 1, end).join('\n'), ...notes.get(index) });
+      } else {
+        const hidden = lines.slice(index + 1, end).findIndex((text) => CONSOLE_LIKE.test(text));
+        if (hidden >= 0) {
+          throw new Error(`line ${index + 2 + hidden}: a console block inside another block`);
+        }
+      }
+      index = end;
+      continue;
+    }
+    if (withoutCode(current).includes('<!--')) {
+      const options = NOTE_LINE.exec(current)?.[1];
       if (options === undefined) {
-        throw new Error(`line ${index + 1}: bad manual-test note`);
+        throw new Error(`${where}: an HTML comment must be one whole-line manual-test note`);
       }
-      note(options, index + 1);
       if (lines[index + 1] !== '```console') {
-        throw new Error(`line ${index + 1}: a manual-test note must be followed by a console block`);
+        throw new Error(`${where}: a manual-test note must be followed by a console block`);
       }
-      continue;
+      notes.set(index + 1, note(options, index + 1));
     }
-    if (!CONSOLE_LIKE.test(current)) {
-      continue;
-    }
-    if (current !== '```console') {
-      throw new Error(`line ${index + 1}: write a console block as exactly \`\`\`console`);
-    }
-    const end = lines.findIndex((text, at) => at > index && FENCE_LIKE.test(text));
-    if (end < 0 || lines[end] !== '```') {
-      throw new Error(`the console block at line ${index + 1} is not closed by exactly \`\`\``);
-    }
-    const options = /^<!-- manual-test: (.+) -->$/.exec(lines[index - 1] ?? '')?.[1];
-    const values = options === undefined ? {} : note(options, index);
-    found.push({ line: index + 1, text: lines.slice(index + 1, end).join('\n'), ...values });
-    index = end;
   }
   return found;
 }
@@ -106,13 +134,32 @@ describe('マニュアルの例の読み方（examples）', () => {
     expect(read('```text', 'lrex:/$ x', '```', ...block)).toHaveLength(1); // ほかの言語の枠は読まない
   });
 
+  it('枠の中の ~~~ や、後ろに文字のある ``` は、出力として読む（Codex E1-M01）', () => {
+    expect(read('```console', 'lrex:/$ echo ~~~', '~~~', '```')).toEqual([{ line: 1, text: 'lrex:/$ echo ~~~\n~~~' }]);
+    expect(read('```console', 'lrex:/$ x', '```x', '~~~~ ', '```')).toEqual([{ line: 1, text: 'lrex:/$ x\n```x\n~~~~ ' }]);
+  });
+
+  it('ほかの枠の中と、` で囲んだコードの中は読まない', () => {
+    expect(read('~~~text', '```', '<!-- todo', '~~~', ...block)).toHaveLength(1);
+    expect(read('````text', '```', 'x', '````', ...block)).toHaveLength(1);
+    expect(read('注は `<!-- manual-test: led=wrong -->` と書く', ...block)).toEqual([{ line: 2, text: 'lrex:/$ pwd\n/' }]);
+    expect(read('``a ` <!-- b``', ...block)).toHaveLength(1);
+  });
+
   it.each([
     ['後ろに空白のある始まり', ['```console ', 'lrex:/$ pwd', 'WRONG', '```']],
     ['後ろに語のある始まり', ['```console x', 'lrex:/$ pwd', '/', '```']],
     ['字下げした始まり', ['  ```console', 'lrex:/$ pwd', '/', '```']],
+    ['4 つ字下げした始まり', ['    ```console', 'lrex:/$ pwd', '/', '```']],
     ['~ の始まり', ['~~~console', 'lrex:/$ pwd', '/', '~~~']],
+    ['4 つの ` の始まり', ['````console', 'lrex:/$ pwd', '/', '````']],
     ['閉じていない', ['```console', 'lrex:/$ pwd', '/']],
     ['後ろに空白のある終わり', ['```console', 'lrex:/$ pwd', '/', '``` ', 'text', '```']],
+    ['4 つの ` の終わり', ['```console', 'lrex:/$ pwd', '/', '````']],
+    ['字下げした終わり', ['```console', 'lrex:/$ pwd', '/', '  ```']],
+    ['閉じていないほかの枠', ['```text', 'a']],
+    ['閉じていない ~~~ の枠に隠れた console の枠', ['~~~text', 'a', ...block]],
+    ['ほかの枠の中の console の枠', ['```text', 'a', '```console', 'lrex:/$ pwd', '```', '```']],
     ['値が数でない', ['<!-- manual-test: led=wrong -->', ...block]],
     ['値が 255 を超える', ['<!-- manual-test: led=256 -->', ...block]],
     ['値に先頭の 0', ['<!-- manual-test: dip=05 -->', ...block]],
@@ -122,8 +169,14 @@ describe('マニュアルの例の読み方（examples）', () => {
     ['空白 2 つ', ['<!-- manual-test: dip=1  led=2 -->', ...block]],
     ['中身が無い', ['<!-- manual-test: -->', ...block]],
     ['形の違う注', ['<!--manual-test: led=5-->', ...block]],
+    ['複数の行の注', ['<!--', 'manual-test: led=wrong -->', ...block]],
+    ['行の途中の注', ['text <!-- manual-test: led=wrong -->', ...block]],
+    ['名前を書き誤った注', ['<!-- manual_test: led=5 -->', ...block]],
+    ['注でないコメント', ['<!-- todo -->', 'text']],
+    ['1 行に 2 つの注', ['<!-- manual-test: led=5 --> <!-- manual-test: dip=1 -->', ...block]],
     ['注と枠の間の空行', ['<!-- manual-test: led=5 -->', '', ...block]],
     ['枠の無い注', ['<!-- manual-test: led=5 -->', 'text']],
+    ['注の後がほかの枠', ['<!-- manual-test: led=5 -->', '```text', 'a', '```']],
   ])('%s は失敗にする', (_, lines) => {
     expect(() => read(...lines)).toThrow();
   });

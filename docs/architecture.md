@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.60（Phase 5a Step 2: Z80-Lens の Stage 4b の設計と、配布物 `make dist`。Codex の設計の再レビュー B.35 の反映）　2026-12-21
+版 0.61（Phase 5a Step 2: Z80-Lens の Stage 4b の設計と、配布物 `make dist`。Codex の差分のレビュー B.36 の反映）　2026-12-21
 
 ## 0. この文書について
 
@@ -730,13 +730,14 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 - FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方を比べるテストを置く（Phase 5a Step 3。Z80-Lens の設計書 S4b-10 のステップ 1）。比べる範囲（Codex の設計レビュー 4B1-M12。付録 B.34）: `tools/fs-image.ts` はディレクトリと生のバイトからエントリーを作り、Z80-Lens は JSON と Base64 を読むので、同じ入力を両方に通せるのは、名前・パス・重なり・上限など、両方に入口がある検査だけ。それを、対応するエントリーで比べる。`tools/fs-image.ts` が作った正しい JSON を、Z80-Lens（`z80-lens.ref` の SHA）が読めることも確かめる。JSON に固有の誤り（壊れた JSON・Base64・版の違い）は、Z80-Lens の側だけで確かめる。
 - **AD-35** 配布物（`make dist`。Phase 5a Step 3）は、次のとおりとする（要件 REL-04。Z80-Lens の設計書 S4b-3）。
   - **マニフェストのコミットから作る**（Codex の設計レビュー 4B1-C03。付録 B.34）: 前のビルドの `build/`・`obj/` と、作業コピーの生成物（`include/lrexos/version.h` など）を使わない。コミットのツリーを `git archive` で空の一時のディレクトリに出し、そこで、環境の変数を消して（`PATH` などの最小だけを渡す）、既定の変数のまま `make all` を動かす。コマンドの行と環境の変数での上書き（`ROOTFS_DIR`・`OBJ`・`BUILD` など）は、受けない。
-  - **順**（4B2-m02。付録 B.35）: `make dist` のレシピは、次の順で行う。どこで失敗しても、`build/dist/` と一時のディレクトリを消し、理由を 1 行で出して、0 でない値で終わる（make の決まりで、呼び出し元には 2 が返る。細かい理由は、終了コードでは分けない）。
+  - **順**（4B2-m02。付録 B.35）: `make dist` のレシピは、次の順で行う。1 の後は、どこで失敗しても、`build/dist/` と一時のディレクトリを消し（後始末）、理由を 1 行で出して、0 でない値で終わる（make の決まりで、呼び出し元には 2 が返る。細かい理由は、終了コードでは分けない）。
+  - **守れる範囲**（4B3-m05。付録 B.36）: `make dist` を単独で動かしたとき（`make dist all` のように、ほかのゴールと一緒には動かさない。一緒だと、外側の SDCC の確かめが、レシピの前に止めうる）の、ふつうの失敗（git・SDCC・ビルド・確かめの失敗）。消すこと自体が失敗したとき（ファイルの権限など）は、消せなかったものを出して止まる（消したとは書かない）。
     1. `build/dist/` を消す。
     2. コミットの SHA を、`git rev-parse HEAD` で 1 回だけ取る（git が使えなければ失敗）。この SHA を、`git archive` とマニフェストの両方に使う（HEAD を読み直さない）。
     3. 作業コピーに変更が無いことを確かめる（`git status --porcelain --untracked-files=all` が何も出さない。`.gitignore` のものは除く）。
     4. `git archive <SHA>` を一時のディレクトリに出し、その中で `make all` を動かす。SDCC の版の確かめ（4.6.0）は、この中の `make all` が行う（外側の `make dist` は、SDCC を確かめない。`dist` を `NO_SDCC_GOALS` に入れる。外側で確かめると、確かめに失敗したときに、1 の後始末まで届かないため）。
-    5. 作った後に、HEAD が 2 の SHA のままで、作業コピーに変更が無いことを、もう一度確かめる。
-    6. 一時のディレクトリの中の 4 つ（`build/lrexos.ihx`・`build/lrexos.noi`・`build/rootfs.json`・`LICENSE`）を `build/dist/` に写し、`tools/manifest.ts` が `manifest.json` を書く（SHA と SDCC の版は、引数で渡す）。
+    5. 作った後に、HEAD が 2 の SHA のままで、作業コピーに変更が無いことを、もう一度確かめる（ここで読む HEAD は、比べるためだけに使う。マニフェストには 2 の SHA を書く）。
+    6. 一時のディレクトリの中の 4 つ（`build/lrexos.ihx`・`build/lrexos.noi`・`build/rootfs.json`・`LICENSE`）を `build/dist/` に写し、`tools/manifest.ts` が `manifest.json` を書く（SHA と SDCC の版は、引数で渡す。SDCC の版は、4 の `make all` が確かめた版（一時のディレクトリの Makefile の `SDCC_REQUIRED`）。外側の make は SDCC を確かめないので、`SDCC_VERSION` を持たない）。
     7. 一時のディレクトリを消す。
   - `tools/manifest.ts` の終了コードは、ほかの道具と同じ（0 = 書いた、1 = 検査に失敗（ファイルの欠け・余り・SHA の形の誤り）、2 = 使い方かファイルの誤り。1 と 2 のときは、`manifest.json` を書かない）。
   - マニフェストのキーは、`name`（`"lrexos"`）・`version`（`VERSION`）・`commit`（2 の SHA。40 文字）・`sdcc`（`sdcc --version` の版）・`files`（4 つのファイルの `path`・`size`・`sha256`。名前の順）の 5 つ。JSON は 2 文字の字下げで、終わりに改行を 1 つ。
@@ -2115,6 +2116,20 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消した
 
 - 不採用は無い。指摘の数は 25 → 14（Critical 4 → 1、Major 13 → 7、Minor 8 → 6）。
 
+### B.36 Z80-Lens の Stage 4b の設計の差分のレビュー（Phase 5a Step 2）
+
+- 日付: 2026-12-21。道具と設定は B.1 と同じ。対象: B.35 の直しの差分だけ（Z80-Lens の `git diff 4e2092c 5e25bca`、LrexOS の `git diff b7f8e00 6f59138`）。全面的な再レビューではない（B.35 の Codex の勧め）。指摘の番号の頭は `4B3-`。
+- B.35 の反映の判定: 解決 9、一部 5、未解決 0。LrexOS の 2 件（4B2-m01・m02）は解決。
+- 新しい指摘: Critical 1・Major 4・Minor 5。LrexOS の Step 3 と Z80-Lens のステップ 2 には「進んでよい」、とした。
+- 裁定: 10 件すべてを採用した。**全体の表と直し方は、Z80-Lens の設計書 S4b-15 に記録した。** ここには、LrexOS に関わる 1 件を書く。
+- Codex が確かめたこと: `dist` を `NO_SDCC_GOALS` に入れれば、単独の `make dist` は外側の版の確かめを通らず、内側の `make all` が確かめる（この案は成り立つ）。
+
+| ID | 重要度 | 指摘 | 裁定 | 反映先 |
+|---|---|---|---|---|
+| 4B3-m05 | Minor | 外側の make では `SDCC_VERSION` が決まらない。`make dist all` は、レシピの前に止まりうる。消すこと自体の失敗は、守れない。5 の段の HEAD の読み直しの役目 | 採用（守れる範囲を、単独の `make dist` とふつうの失敗に限った。後始末は 1 の後から。SDCC の版は、内側の `make all` が確かめた `SDCC_REQUIRED` を渡す。5 の段の HEAD は比べるためだけ） | AD-35 |
+
+- 不採用は無い。指摘の数は 25 → 14 → 10。今回の直しは、Step 3 と、Z80-Lens の各ステップの実装のレビューで、あわせて読んでもらう。
+
 ## 付録 C. 測定の記録
 
 （要件 MSR-01。各 Phase の終わりに、OS の大きさとスタックの使用量を足す。値は、`build/size.txt` と `build/stack.txt` の実測）
@@ -2496,3 +2511,4 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.58 | 2026-12-21 | Phase 5a Step 2: Z80-Lens の Stage 4b の要件（Z80-Lens の要件書。`b4da769`）と設計（Z80-Lens の設計書の Stage 4b の節）を書いた。配布物 `make dist` とマニフェストを決めた（AD-35。`all` に含めない、コミットしていない変更があれば失敗）。5.1、5.2、10 章の Phase 5a の行 |
 | 0.59 | 2026-12-21 | Z80-Lens の Stage 4b の設計レビュー（付録 B.34。Critical 4・Major 13・Minor 8、すべて採用。全体の表は Z80-Lens の設計書 S4b-13）を反映した: AD-35 の配布物は、HEAD のツリーを一時のディレクトリに出して、既定のまま作り直す（作る前後の確かめ、2 回作ってバイトが同じことを Step 3 で確かめる）。FS イメージの検査の一致のテストの比べる範囲（5.2）。オーナーの合意（2026-12-21）を受けて、AD-12（7.3）・10 章の Phase 5a の行・13 章の表を、要件 0.21 の REL-07・20 章に合わせた（Z80-Lens の Stage 4b の受け入れの後に公開し、公開サイトで確かめてから Phase 5a を閉じる） |
 | 0.60 | 2026-12-21 | Z80-Lens の Stage 4b の設計の再レビュー（付録 B.35。Critical 1・Major 7・Minor 6、すべて採用。全体の表は Z80-Lens の設計書 S4b-14）を反映した: AD-35 の `make dist` の順（SHA を 1 回だけ取る、SDCC は一時のディレクトリの `make all` が確かめる、終了コードは `manifest.ts` だけで分ける、`export-ignore` の確かめ） |
+| 0.61 | 2026-12-21 | Z80-Lens の Stage 4b の設計の差分のレビュー（付録 B.36。Critical 1・Major 4・Minor 5、すべて採用。全体の表は Z80-Lens の設計書 S4b-15）を反映した: AD-35 の `make dist` の守れる範囲（単独で動かす、ふつうの失敗）、SDCC の版の取り方、5 の段の HEAD の役目 |

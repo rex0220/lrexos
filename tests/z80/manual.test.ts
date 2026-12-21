@@ -6,12 +6,16 @@
 //   `lrex: <文>` の形のエラーの文とは見分けられる）。最後の行の後に出る、次のプロンプトは比べない。次のプロンプトは、
 //   OS の `path_cwd` から作った 1 行として、出力の終わりにあることを確かめてから除く（Codex T4-m01）。
 // - 枠の直前の行の `<!-- manual-test: dip=<値> led=<値> -->` は、起動の後に DIP スイッチを置く値と、枠の後の LED の値。
-// - 確かめずに通すことが無いように、書き方の誤りは失敗にする（Codex T4-M03・E1-M01・A1-M01・A1-M02）。Markdown のすべてを
-//   読む部品は使わず、マニュアルの書き方を、ここで正しく読める狭い形に限る（AD-34）: 枠は、行の全体がちょうど
-//   ```` ```console ```` か ```` ```text ```` で始め、ちょうど ```` ``` ```` で閉じる（終わりは CommonMark の決まりで見つける。
-//   `console` の枠の中の `~~~` などは出力）。枠の外では、3 つ以上の ` か ~ を含む行をほかに書かず、`<!--` と `<` で始まる
-//   行は注の行だけ。注は、`dip`・`led` の片方か両方を 1 回ずつ、0〜255 の 10 進（先頭の 0 なし）で書き、次の行が
-//   `console` の枠の始まりであること。
+// - 確かめずに通すことが無いように、書き方の誤りは失敗にする（Codex T4-M03・E1-M01・A1-M01・A1-M02・I1-M01）。Markdown の
+//   すべてを読む部品は使わず、マニュアルの書き方を、ここで正しく読める狭い形に限る（AD-34）:
+//   - 行は、CommonMark と同じく LF・CRLF・CR で分ける。
+//   - 枠は、行の全体がちょうど ```` ```console ```` か ```` ```text ```` で始め、ちょうど ```` ``` ```` で閉じる（終わりは
+//     CommonMark の決まりで見つける。`console` の枠の中の `~~~` などは出力）。閉じない枠は誤り。`text` の枠の中にも、
+//     `console` の枠の始まりらしい行を書かない。
+//   - 枠の外では、3 つ以上の ` か ~ を含む行を、ほかに書かない。`<!--` を含む行と、字下げ 0〜3 で `<` から始まる行は、
+//     注の行だけ。
+//   - 注は、`dip`・`led` の片方か両方を 1 回ずつ、空白 1 つで区切り、0〜255 の 10 進（先頭の 0 なし）で書き、次の行が
+//     `console` の枠の始まりであること。
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Kernel } from './kernel';
@@ -68,7 +72,7 @@ function withoutNextPrompt(transcript: string, cwd: string): string | undefined 
 }
 
 function examples(markdown: string): Example[] {
-  const lines = markdown.split('\n');
+  const lines = markdown.split(/\r\n|\r|\n/); // CommonMark の行の終わり（Codex I1-M01）
   const found: Example[] = [];
   /** 注の値（キーは、注の次の行の番号） */
   const notes = new Map<number, { dip?: number; led?: number }>();
@@ -130,6 +134,18 @@ describe('マニュアルの例の読み方（examples）', () => {
   it('枠の中の ~~~ や、後ろに文字のある ``` は、出力として読む（Codex E1-M01）', () => {
     expect(read('```console', 'lrex:/$ echo ~~~', '~~~', '```')).toEqual([{ line: 1, text: 'lrex:/$ echo ~~~\n~~~' }]);
     expect(read('```console', 'lrex:/$ x', '```x', '~~~~ ', '```')).toEqual([{ line: 1, text: 'lrex:/$ x\n```x\n~~~~ ' }]);
+  });
+
+  it('行は LF・CRLF・CR で分ける（Codex I1-M01）', () => {
+    // CR で閉じた text の枠の後の console の枠も、確かめる
+    expect(examples(['```text', '```\r```console', 'lrex:/$ pwd', 'WRONG', '```', ...block].join('\n'))).toEqual([
+      { line: 3, text: 'lrex:/$ pwd\nWRONG' },
+      { line: 7, text: 'lrex:/$ pwd\n/' },
+    ]);
+    expect(examples(block.join('\r\n'))).toEqual([{ line: 1, text: 'lrex:/$ pwd\n/' }]);
+    expect(examples(block.join('\r'))).toEqual([{ line: 1, text: 'lrex:/$ pwd\n/' }]);
+    // CR の後の <pre> は HTML のかたまりの始まり
+    expect(() => examples(['x\r<pre>', ...block, 'x\r</pre>'].join('\n'))).toThrow();
   });
 
   it('text の枠の中は読まない', () => {

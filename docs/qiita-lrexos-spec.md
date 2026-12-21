@@ -20,23 +20,23 @@ ignorePublish: true
 
 C で書いた OS を、ブラウザーで動く Z80 のシミュレーター **[Z80-Lens](https://rex0220.github.io/z80-lens/)** の上で動かします。シェルでファイルを作り、C で書いたアプリを動かしながら、その裏で CPU が 1 命令ずつ何をしているかを、Z80-Lens の画面（レジスタ・メモリ・I/O の履歴・タイムトラベル）でそのまま観察できる、というのがねらいです。
 
-この記事は、LrexOS v1.0.0 の **仕様** をまとめたものです。要件定義書と 6 つの設計書（合わせて約 4,500 行）から、OS を使う人・アプリを書く人・中を読む人に要る部分を抜き出しました。
+この記事は、LrexOS v1.0.0 の **仕様** をまとめたものです。要件定義書と 6 つの設計書（合わせて約 5,900 行）から、OS を使う人・アプリを書く人・中を読む人に要る部分を抜き出しました。
 
 :::note info
-**2026-12-21 時点の状況**
+**2026-12-22 時点の状況**
 
 - **Phase 1（v0.1.0）完了**: 起動、起動の表示、コンソール（tty）、常駐シェルの行の解析、`help`・`echo`・`reboot`、OS の大きさの検査、CI。
 - **Phase 2（v0.2.0）完了**: ファイルシステム（HostFS）。Z80-Lens の側（履歴の分岐の禁止、HostFS のサービス、lrexos モード）と、LrexOS の側（BIOS の転送、パスの解決、FD の表、`/dev`、`cd`・`pwd`）。
 - **Phase 3（v0.3.0）完了**: 外部プログラム。システムコールの入口、実行形式 LRX とローダー、crt0 と最小の libc、外部コマンドの `hello`・`ls`・`cat`、初期 FS。
 - **Phase 4（v0.4.0）完了**: シェルとコマンド。リダイレクト、パイプ（一時ファイルを使い、段を順に実行する）、`/dev/led`・`/dev/dip`、残りの外部コマンド（`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`、`ls -1`）、エラーの表示の統一、操作マニュアル。
-- Z80-Lens の画面からは、まだ選べません（Phase 5a）。
+- **Phase 5a（v0.5.0）進行中**: Z80-Lens の画面（LrexOS モード、ファイルのパネル、Import / Export）。画面はできあがり、公開の前の確かめまで済みました。公開サイトでは、まだ選べません（Z80-Lens v2.0.0 で公開します）。
 
 この記事の仕様は **v1.0.0 の完成形** です。まだ作っていない部分を含みます。
 :::
 
 # 完成のイメージ
 
-v1.0.0 では、次のように動きます（完成のイメージで、実測ではありません）。
+v1.0.0 では、次のように動きます（版の表示は、完成のイメージです）。
 
 ```text
 LrexOS v1.0.0
@@ -70,29 +70,28 @@ lrex:/home$ cat /dev/dip
 lrex:/home$
 ```
 
-今の v0.1.0 で動くのは、次の範囲です（Z80-Lens の CP/M モードのボードで、ヘッドレスに動かしたときの出力。テストがこの形を確かめています）。HostFS がまだ無いので、ストレージは「無い」と表示されます。
+今の v0.5.0 でも、版の表示（`v0.5.0` と `0.5.0`）のほかは、この形で動きます（Z80-Lens の core で、ヘッドレスに動かして確かめました。DIP スイッチは 42 にしてあります）。`help` とエラーの表示は、次のとおりです。
 
 ```text
-LrexOS v0.1.0
-Copyright (c) 2026 rex0220
-Licensed under the MIT License.
-
-Platform : Z80-Lens
-CPU      : Z80
-Memory   : 64 KiB
-Storage  : none (HostFS not found)
-
 lrex:/$ help
 Built-in commands:
   help            show this help
+  cd [dir]        change the current directory
+  pwd             print the current directory
   echo [arg...]   print the arguments
   reboot          restart the OS
-lrex:/$ echo "a  b" '' 'c"d' e"f g"h
-a  b  c"d ef gh
-lrex:/$ echo "abc
-lrex: unterminated quote
-lrex:/$ hello
-hello: I/O error
+External commands (in /bin):
+  ls [-1] [path]   cat [file...]   cp src dst   rm file...
+  mkdir dir...   uname   hello [arg...]
+  grep text [file...]   wc [file...]   head [-n lines] [file]
+  hexdump [file...]
+Redirection and pipes:
+  command < file   command > file   command >> file
+  command | command
+lrex:/$ cat nofile
+cat: No such file or directory
+lrex:/$ nocmd
+nocmd: No such file or directory
 lrex:/$
 ```
 
@@ -289,15 +288,15 @@ flowchart TB
 **メモリの保護はありません。** アプリが OS の領域を書き換えると、OS は壊れます。OS が検査するのは、LRX を読み込む範囲と、システムコールに渡された番地だけです。壊れたときは、Z80-Lens の Reset で OS のイメージを置き直して戻します。
 :::
 
-## 実測（v0.1.0）
+## 実測（v0.5.0）
 
 | 項目 | 値 | 枠 |
 |---|---:|---:|
-| コードと定数 | 3,459 B | 20,480 B |
-| 変数 | 302 B | 3,072 B |
+| コードと定数 | 11,048 B | 20,480 B |
+| 変数 | 918 B | 3,072 B |
 | スタック（固定） | 1,024 B | 1,024 B |
-| OS の大きさ（合計） | 4,785 B | 目標 16,384 B、上限 24,576 B |
-| スタックの使用量の最大 | 38 B | 768 B（75%）を超えたらテストが失敗 |
+| OS の大きさ（合計） | 12,990 B | 目標 16,384 B、上限 24,576 B |
+| スタックの使用量の最大 | 97 B | 768 B（75%）を超えたらテストが失敗 |
 
 スタックの使用量は、1 命令ずつ進めて記録した SP の最小値と、`0xAA` で埋めた領域の書き換わりの、大きいほうで測ります。Phase 0 の試作（シェル・HostFS・LRX の実行を含む骨格）では、コードと定数が 8,963 B、スタックの最大が 429 B でした。
 
@@ -1126,11 +1125,11 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 
 # 18. ブラウザーの画面と保存
 
-（Phase 5a で作ります）
+（Phase 5a で、Z80-Lens に作りました。公開サイトには、Z80-Lens v2.0.0 で入ります）
 
-- lrexos モードに入ると、ボードを Reset して履歴を消し、OS のイメージと初期 FS を読み込みます。選んだモードは保存せず、既定は常に Standard モードです。
-- コンソールは、Z80-Lens の既存の UART のターミナルを使います。lrexos モードでは、Ctrl+D で `0x04` を送れるようにします。
-- 最小のファイルの画面を設けます: パスを指定した一覧、ファイル単位のアップロードとダウンロード、FS 全体の Import / Export、初期 FS への初期化、Export していない変更の表示。
+- lrexos モードに入ると、新しいボードを作り（履歴は空）、OS のイメージと初期 FS を読み込みます。止まったまま始まり、Run を押すと起動します。選んだモードは保存せず、既定は常に Standard モードです。
+- コンソールは、Z80-Lens の既存の UART のターミナルを使います。lrexos モードでは、Ctrl+D で `0x04` を送れます。
+- 最小のファイルの画面があります: パスを指定した一覧、ファイル単位のアップロードとダウンロード、FS 全体の Import / Export、初期 FS への初期化、Export していない変更の表示。
 - 保存は **手動の Export / Import** です。自動保存はありません。初期 FS の読み込み・Import・Export の後に中身が変わったら「変更あり」を表示し、モードを離れる前・初期化と Import の前・ページを離れる前に確認します。
 - ホストの任意のファイルやディレクトリを、ゲストにも画面にも見せません。取り込むのは、利用者がその都度選んだファイルだけです。
 - 既存の機能（ブレークポイント、Watchpoint、レジスタとメモリ、逆アセンブル、I/O の履歴、タイムトラベル）は、lrexos モードでも使えます。
@@ -1152,9 +1151,10 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 | 目標 | 作るもの・すること |
 |---|---|
 | `make` | OS のイメージ（`build/lrexos.ihx`）・記号の一覧・リンカーのマップ・大きさの報告。外部コマンドの LRX と初期 FS（Phase 3 から） |
-| `make check` | 配置と大きさ、共通の部分（SDCC の拡張と include）、警告の設定を検査する |
+| `make check` | 配置と大きさ、共通の部分（SDCC の拡張と include）、警告の設定、SDCC が誤ったコードを出すループの形を検査する |
 | `make test-host` | 共通の部分を、ホストの C コンパイラとテスト用の BIOS でテストする |
 | `npm test` | Z80-Lens の core で OS を動かすテスト（Vitest）。道具とビルドもテストする |
+| `make dist` | Z80-Lens に渡す配布物（OS のイメージ・記号の一覧・初期 FS・LICENSE・マニフェスト） |
 
 - リンクで未定義の記号が残ったら、ビルドを失敗させ、途中の成果物を残しません（SDCC は、リンクが失敗しても `.ihx` などを残すため、Makefile が消します）。
 - 大きさの検査は、リンカーのマップと Intel HEX の記録を読み、各領域が決まった区間に収まること、重ならないこと、予期しない領域が無いことを確かめます。
@@ -1169,7 +1169,7 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 | Z80-Lens の側 | HostFS の単体とプロトコル、分岐の禁止、Import の検査、Standard・CP/M の回帰 |
 
 - テストには、確かめる要件の ID を書きます。境界の値（`INIR` / `OTIR` の 0・1・255・256・257 バイト、空き容量が 255・256・257 バイトのときの分けた書き込みなど）と、複数の誤りに当たる場合を含めます。
-- CI（GitHub Actions）は、SDCC を公式の配布物から入れて SHA-256 を確かめ、`make`・`make check`・`make test-host`・型検査・Vitest を手元と同じ順で動かします。Phase 1 の完了時は、ホストのテストが 809 の確認で失敗 0、Vitest が 207 件すべて合格でした。
+- CI（GitHub Actions）は、SDCC を公式の配布物から入れて SHA-256 を確かめ、`make`・`make check`・`make test-host`・型検査・Vitest を手元と同じ順で動かします。v0.5.0 の今は、ホストのテストが 5,160 の確認で失敗 0、Vitest が 958 件すべて合格です。
 
 # 20. 開発の段階
 
@@ -1177,14 +1177,14 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 |---|---|---|---|
 | 0 | — | 要件、技術検証、詳細仕様、設計レビュー | 完了 |
 | 1 | v0.1.0 | リポジトリ、Makefile、Z80 の起動、C のカーネル、UART、シェルの入力、`help`・`echo`・`reboot`、メモリの測定、ヘッドレスのテスト | **完了** |
-| 2 | v0.2.0 | HostFS、ファイル・ディレクトリ・ハンドル、BIOS の `INIR` / `OTIR`、FD、パスの解決、`cd`・`pwd`。Z80-Lens に lrexos モード（core）と分岐の禁止 | **進行中** |
-| 3 | v0.3.0 | システムコール、ABI、LRX、ローダー、最小 libc、`argc`・`argv`、`hello`・`ls`・`cat` | — |
-| 4 | v0.4.0 | リダイレクト、パイプ、デバイスファイル、外部コマンド 11 本、エラーの統一、操作マニュアル | — |
-| 5a | v0.5.0 | Z80-Lens の lrexos モードの画面、ファイルの画面、Import / Export（Z80-Lens v2.0.0） | — |
+| 2 | v0.2.0 | HostFS、ファイル・ディレクトリ・ハンドル、BIOS の `INIR` / `OTIR`、FD、パスの解決、`cd`・`pwd`。Z80-Lens に lrexos モード（core）と分岐の禁止 | **完了** |
+| 3 | v0.3.0 | システムコール、ABI、LRX、ローダー、最小 libc、`argc`・`argv`、`hello`・`ls`・`cat` | **完了** |
+| 4 | v0.4.0 | リダイレクト、パイプ、デバイスファイル、外部コマンド 11 本、エラーの統一、操作マニュアル | **完了** |
+| 5a | v0.5.0 | Z80-Lens の lrexos モードの画面、ファイルの画面、Import / Export（Z80-Lens v2.0.0） | **進行中** |
 | 6 | v1.0.0 | 結合・変異テスト、性能の測定、最終レビュー、開発ガイド、リリース | — |
 
-- Phase 2〜4 の Z80-Lens の変更は、lrexos モードを URL からも画面からも選べない形で入れます。Z80-Lens の公開サイトの利用者に見える動きは、Phase 5a まで変えません。
-- 2026-12-20 の時点で、Z80-Lens の側は、門と部品の入口の検査、履歴の分岐の禁止、HostFS のサービス（`src/hostfs/`）まで進んでいます。
+- Phase 2〜4 の Z80-Lens の変更は、lrexos モードを URL からも画面からも選べない形で入れました。公開サイトの利用者に見える動きが変わるのは、Z80-Lens v2.0.0 からです。
+- 2026-12-22 の時点で、Z80-Lens の側は、画面とファイルのパネルまででき、公開の前の確かめが済んでいます。
 
 ## 進め方
 
@@ -1211,4 +1211,4 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 
 LrexOS は、「OS の全体を、読んで、動かして、変えて、観察できる」規模を保つことを、機能の多さより優先しています。メモリの番地、システムコールの検査の順、エラーの値、HostFS のコマンドの手順まで、仕様で一意に決めてあるので、Z80-Lens の画面で 1 命令ずつ追いながら、仕様と照らし合わせて読めます。
 
-Phase 2 では、いよいよファイルシステムが動き始めます。進んだら、また紹介します。
+次は、Z80-Lens の公開サイトで、だれでもブラウザーから動かせるようにします。公開したら、また紹介します。

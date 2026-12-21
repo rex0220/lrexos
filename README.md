@@ -6,12 +6,13 @@ LrexOS is a small Unix-like operating system written mainly in C, with assembly 
 Its first platform is [Z80-Lens](https://github.com/rex0220/z80-lens), a Z80 simulator that runs in the browser.
 The goal is not Linux or POSIX compatibility, but an OS small enough to read, run, change and observe as a whole.
 
-> **Status: Phase 4 (v0.4.0) complete.**
-> The OS boots on the Z80-Lens core (lrexos mode, with its HostFS) in headless tests, prints its banner and runs a resident shell with `help`, `cd`, `pwd`, `echo` and `reboot`.
+> **Status: Phase 5a (v0.5.0) in progress.**
+> The OS boots on the Z80-Lens core (lrexos mode, with its HostFS), prints its banner and runs a resident shell with `help`, `cd`, `pwd`, `echo` and `reboot`.
 > The kernel resolves paths, keeps a file descriptor table, answers `/dev`, and reads and writes HostFS files.
 > C programs built separately from the OS (LRX files, linked with a small libc) run through system calls: the initial file system holds the external commands `hello`, `ls`, `cat`, `cp`, `rm`, `mkdir`, `uname`, `grep`, `wc`, `head` and `hexdump` in `/bin`, and the shell looks commands up there.
 > The shell handles redirection (`<`, `>`, `>>`) and pipes (through temporary files, running the stages one after another). `/dev/led` and `/dev/dip` can be read and written, and error messages follow common forms.
-> The operation manual is [docs/manual.md](docs/manual.md) (Japanese). It does not run in the Z80-Lens browser UI yet (Phase 5a).
+> The operation manual is [docs/manual.md](docs/manual.md) (Japanese).
+> The browser UI (LrexOS mode in Z80-Lens: run the shell, look inside the OS, and export and import its files) is ready and will be released with Z80-Lens v2.0.0. Until then, the public Z80-Lens site does not have LrexOS mode, and the OS runs in the headless tests below.
 > The specifications are in [docs/](docs/) (Japanese), starting from [docs/requirements.md](docs/requirements.md) and [docs/architecture.md](docs/architecture.md).
 > The baseline plan is [docs/LrexOS-development-plan-v0.4.md](docs/LrexOS-development-plan-v0.4.md) (Japanese).
 

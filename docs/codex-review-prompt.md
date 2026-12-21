@@ -1388,3 +1388,45 @@ Phase 4（v0.4.0）の lrexos のコードと文書を書きました。Z80-Lens
 2. 新しい指摘（Critical → Major → Minor。書き方は共通の指示のとおり。指摘ごとに、Phase 4 を閉じる前に要るか、後に回してよいか）
 3. 確かめたが問題が無かった主な点
 4. Phase 4 を閉じて（v0.4.0）、Phase 5a に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）
+
+## Phase 5a Step 3 のコードレビュー
+
+Phase 5a Step 3（配布物 `make dist` とマニフェスト、`VERSION` を 0.5.0 に、FS イメージの検査の一致のテスト）を書きました。まだコミットしていません（`git status` で見られます。`tools/manifest.ts`・`tests/tools/manifest.test.ts`・`tests/tools/dist.test.ts`・`tests/tools/fs-image-agreement.test.ts` は新しいファイルです）。Z80-Lens は変えていません（`z80-lens.ref` は `f9db07f` のまま）。新しい指摘の ID は `D1-M01` のように付けてください。
+
+- 対象の変更: `git diff HEAD`（`29d8fe9` から作業ツリーまで）と、新しい 4 つのファイル。
+- 設計の正本: `architecture.md` 0.62 の AD-35（5.2）・5.1 の表・5.2 の FS イメージの検査の一致・6.1 の「配布物のテスト」「FS イメージの検査の一致」。AD-35 は、Z80-Lens の Stage 4b の設計レビュー 3 回（付録 B.34〜B.36。Z80-Lens の設計書 S4b-13〜S4b-15）の結果を反映したものです。Z80-Lens の側の約束は、Z80-Lens の設計書（`../z80-lens/docs/architecture.md`）の S4b-3（マニフェストの形と、取り込みの道具の確かめ）と S4b-10 のステップ 1。
+- 手元で通っている確認（書いた側の実測。macOS）: `make`、`make check`、`make test-host`（9 本。5,160 の確認）、`make test-apps link`、`npm run typecheck`、`npm test`（Vitest 21 ファイル・950 件）。`tests/tools/dist.test.ts` は、別々の一時のディレクトリで `make dist` を 2 回動かし、5 つのファイルがバイトで同じことを確かめて通っています。CI（Linux）では、まだ動かしていません。
+- 読み出し専用の環境なので、`make dist` とテストは、書き込みのために動かせないかもしれません。動かせなければ、Makefile のレシピとテストを読んで判断し、「未確認」と書いてください。`build/`・`obj/` は、今のソースから作り直してあります。
+- Step 3 の途中で、テストが見つけた誤りが 1 つあります: macOS の `$TMPDIR` はシンボリックリンク（`/var` → `/private/var`）の下にあり、`manifest.ts` の「直接動かしたか」の比べ方（`argv` のパスと `import.meta.url`）が外れて、何もせずに 0 で終わりました。実際のパスで比べるように直し、レシピでも `manifest.json` の有無を確かめるようにしました（AD-35 の細部）。同じ比べ方は、ほかの道具（`fs-image.ts` など）にもあります。Makefile は、それらをリポジトリの中（`make dist` では、一時のディレクトリの中）から相対パスで動かすので当たらない、と判断して直していません。この判断も見てください。
+
+### 見てほしいこと
+
+1. **`make dist` のレシピ**（`Makefile` の「配布物」の節）: AD-35 の 1〜7 の順と、1 の後のどこで失敗しても `build/dist/` と一時のディレクトリが残らないこと。シェルの書き方の誤り（`a && b || c` の組み立て、コマンド置換の終了コード、`fail` の中の `exit`、引用）。中の `make all` に、外の変数・環境・`MAKEFLAGS` が届かないこと。`make -n dist` が何も動かさないこと。GNU Make 3.81（macOS）と CI の Linux（GNU Make 4.x・GNU tar・dash の `/bin/sh`）の両方で同じに動くか。`git status --porcelain --untracked-files=all` が見落とす変更（`.gitignore` に当たる追跡中のファイル、`assume-unchanged`・`skip-worktree` など）があり、それが配布物の出所を誤らせるか。
+2. **`tools/manifest.ts`**: 作ったマニフェストが、AD-35 と、Z80-Lens の S4b-3 の取り込みの道具の確かめ（最上位のキー、`name`・`version`・`commit`・`sdcc` が `"4.6.0"`、`files` の 4 つとキー）を必ず通るか。検査と終了コード、何も書かない約束（`wx`、書きかけを消す）。
+3. **テスト**:
+   - `dist.test.ts`: 作業コピーを写した新しいリポジトリで動かす方法が、本物のリポジトリでの `make dist` と違う動きにならないか。偽の `sdcc`・`node` を `PATH` の先に置く方法で、確かめたいことを確かめているか（偶然の失敗で通らないか）。CI の環境（git の利用者の名前が無い、浅い取り出し、Linux の `$TMPDIR`）で動くか。
+   - `manifest.test.ts`: 境界と、誤りが重なる場合。
+   - `fs-image-agreement.test.ts`: 比べる範囲が 4B1-M12 と 5.2 のとおりか。対応の表 `KIND_OF` が正しいか。両方が断るのに、違う理由で断っていて偶然通る場合は無いか。範囲の外にしたもの（テストの頭のコメント）が妥当か。
+4. **`VERSION` 0.5.0**: 版を上げたことで、古いままの所（テスト・文書・`package.json`・`package-lock.json`）は無いか。`docs/manual.md` 0.5 の 0 章の書き直しが、要件 REL-07 と、Z80-Lens の S4b-10 のステップ 6（マニュアルに Z80-Lens での使い方を書くのはステップ 6）と合っているか。`commands/uname.c` の頭のコメントと `syscall.md` の `uname` の例（`LrexOS 0.4.0 z80`）は、例として残しました。
+5. **文書**: `architecture.md` 0.62 の変更（AD-35 の細部、5.1・5.2・6.1、変更履歴）と、`CLAUDE.md` のコマンドの表が、コードと合っているか。
+
+### 選んだ点（意見をください）
+
+要件と設計書に無く、Claude Code が Step 3 で決めた点です（AD-35 の「細部」と 6.1）。妥当でないものがあれば、理由と代わりの案を書いてください。
+
+| ID | 決めたこと |
+|---|---|
+| AD-35（細部） | レシピは Makefile に書く。一時のディレクトリは、`$TMPDIR`（無ければ `/tmp`）の下に `mktemp -d` で作る。`git archive` は tar のファイルに書いてから展開する |
+| AD-35（細部） | 中の `make all` には、`env -i` で `PATH` と `LC_ALL=C` だけを渡す。make のプログラムは、`$(MAKE)` の値を別の名前（`DIST_MAKE`）で渡す |
+| AD-35（細部） | 版は作ったツリーの `VERSION`。SDCC の版は外の Makefile の `SDCC_REQUIRED`（作業コピーが HEAD と同じことを確かめた後なので、中のものと同じ）。`manifest.ts` は、作ったツリーのものを、外の `$(NODE)` で動かす。`manifest.ts` が 0 で終わっても、`manifest.json` が無ければ失敗 |
+| AD-35（細部） | `manifest.ts` は、版と SDCC の版を `数.数.数`（先頭の 0 なし）に限る。ディレクトリの中身は、ちょうど 4 つの通常のファイル（前からある `manifest.json` も余り）。誤りはすべて並べる。JSON は `JSON.stringify(…, null, 2)` の形（S4b-3 の例と、`files` の項目の改行が違う） |
+| 6.1 | `dist.test.ts` は、作業コピーを OS の一時のディレクトリに写した新しいリポジトリで動かす（ほかのビルドのテストは `build/test-*` を使う） |
+| 6.1 | 一致のテストは、道具の `check` と Z80-Lens の `importImage` を比べ、`/dev` の中身だけは `buildFsImage` で比べる |
+| `manual.md` 0.5 | マニュアルの版を v0.5.0 にし、画面での使い方は、Z80-Lens の画面ができてから書き足す、と書いた |
+
+### 出し方（Phase 5a Step 3 のコードレビュー）
+
+1. 指摘（Critical → Major → Minor。書き方は共通の指示のとおり。コードの指摘には、誤って動く入力か、再現の手順を付けてください）
+2. 「選んだ点」への意見
+3. 確かめたが問題が無かった主な点
+4. Step 3 をコミットして、Z80-Lens の Stage 4b のステップ 2（取り込み）に進んでよいか（進む前に直すべきものがあれば、その指摘の番号）

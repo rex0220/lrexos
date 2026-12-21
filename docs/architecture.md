@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.61（Phase 5a Step 2: Z80-Lens の Stage 4b の設計と、配布物 `make dist`。Codex の差分のレビュー B.36 の反映）　2026-12-21
+版 0.63（Phase 5a Step 3: 配布物 `make dist` とマニフェスト、VERSION 0.5.0、FS イメージの検査の一致のテスト。Codex のコードレビュー B.37 の反映）　2026-12-21
 
 ## 0. この文書について
 
@@ -661,7 +661,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make apps` | `build/bin/*.lrx`（外部コマンド 11 本。`hello` を含む。Phase 3 は `hello`・`ls`・`cat`） |
 | `make test-apps` | `build/test-apps/*.lrx`（`tests/z80/apps/` の確認用のアプリ。`all` には含めない。`npm test` の前に作る） |
 | `make rootfs` | `build/rootfs.json`（初期 FS。`rootfs/` ＋ `make apps` の `.lrx`。AD-30） |
-| `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・`LICENSE`・マニフェスト。AD-35。Phase 5a Step 3 で足す） |
+| `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・`LICENSE`・マニフェスト。AD-35。Phase 5a Step 3 から）。コミットしてから、単独で動かす（ほかの目標と一緒に動かさない）。SDCC 4.6.0 と Node を、`PATH` から探す |
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行。テストごとに、組み立てたときの入力の一覧を `build/inputs/host/` に書く（AD-29） |
 | `make check` | 大きさの検査（`check-size`。2.3）、共通の部分と libc の C の検査（`check-common`。AD-01・`syscall.md` SC-30）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）、SDCC 4.6.0 が誤ったコードを出す `for` の形の検査（`check-loops`。`abi-z80.md` 8.4 の AB-09）。4 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
 | `make link` | `external/z80-lens`（Z80-Lens の作業コピーへのリンク。AD-17） |
@@ -725,9 +725,9 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `fs-image.ts` | `rootfs/` と、`make apps` の `.lrx` → `rootfs.json`（パスの順・base64・要件 FS-02 と FS-05 の検査。AD-30） |
 | `check-size.ts` | `.map`（と突き合わせの `.noi`）・`.ihx` → 配置と大きさの検査（2.3） |
 | `check-source.ts` | C のソースのディレクトリ → 共通の部分の検査（`common`。1.2）、`#pragma` の検査（`pragma`。5.1）、SDCC が誤ったコードを出す `for` の形の検査（`loop`。5.1、`abi-z80.md` AB-09） |
-| `manifest.ts` | `build/dist/` → `manifest.json`（名前・版・コミットの SHA・SDCC の版・各ファイルの大きさと SHA-256。AD-35） |
+| `manifest.ts` | `build/dist/` → `manifest.json`（名前・版・コミットの SHA・SDCC の版・各ファイルの大きさと SHA-256。AD-35）。使い方: `node tools/manifest.ts <dist のディレクトリ> <版> <コミットの SHA> <SDCC の版>` |
 
-- FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方を比べるテストを置く（Phase 5a Step 3。Z80-Lens の設計書 S4b-10 のステップ 1）。比べる範囲（Codex の設計レビュー 4B1-M12。付録 B.34）: `tools/fs-image.ts` はディレクトリと生のバイトからエントリーを作り、Z80-Lens は JSON と Base64 を読むので、同じ入力を両方に通せるのは、名前・パス・重なり・上限など、両方に入口がある検査だけ。それを、対応するエントリーで比べる。`tools/fs-image.ts` が作った正しい JSON を、Z80-Lens（`z80-lens.ref` の SHA）が読めることも確かめる。JSON に固有の誤り（壊れた JSON・Base64・版の違い）は、Z80-Lens の側だけで確かめる。
+- FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方を比べるテストを置く（Phase 5a Step 3。Z80-Lens の設計書 S4b-10 のステップ 1）。比べる範囲（Codex の設計レビュー 4B1-M12。付録 B.34）: `tools/fs-image.ts` はディレクトリと生のバイトからエントリーを作り、Z80-Lens は JSON と Base64 を読むので、同じ入力を両方に通せるのは、名前・パス・重なり・上限など、両方に入口がある検査だけ。それを、対応するエントリーで比べる。`tools/fs-image.ts` が作った正しい JSON を、Z80-Lens（`z80-lens.ref` の SHA）が読めることも確かめる。JSON に固有の誤り（壊れた JSON・Base64・版の違い）は、Z80-Lens の側だけで確かめる。テストは `tests/tools/fs-image-agreement.test.ts`（6.1）。
 - **AD-35** 配布物（`make dist`。Phase 5a Step 3）は、次のとおりとする（要件 REL-04。Z80-Lens の設計書 S4b-3）。
   - **マニフェストのコミットから作る**（Codex の設計レビュー 4B1-C03。付録 B.34）: 前のビルドの `build/`・`obj/` と、作業コピーの生成物（`include/lrexos/version.h` など）を使わない。コミットのツリーを `git archive` で空の一時のディレクトリに出し、そこで、環境の変数を消して（`PATH` などの最小だけを渡す）、既定の変数のまま `make all` を動かす。コマンドの行と環境の変数での上書き（`ROOTFS_DIR`・`OBJ`・`BUILD` など）は、受けない。
   - **順**（4B2-m02。付録 B.35）: `make dist` のレシピは、次の順で行う。1 の後は、どこで失敗しても、`build/dist/` と一時のディレクトリを消し（後始末）、理由を 1 行で出して、0 でない値で終わる（make の決まりで、呼び出し元には 2 が返る。細かい理由は、終了コードでは分けない）。
@@ -737,14 +737,20 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
     3. 作業コピーに変更が無いことを確かめる（`git status --porcelain --untracked-files=all` が何も出さない。`.gitignore` のものは除く）。
     4. `git archive <SHA>` を一時のディレクトリに出し、その中で `make all` を動かす。SDCC の版の確かめ（4.6.0）は、この中の `make all` が行う（外側の `make dist` は、SDCC を確かめない。`dist` を `NO_SDCC_GOALS` に入れる。外側で確かめると、確かめに失敗したときに、1 の後始末まで届かないため）。
     5. 作った後に、HEAD が 2 の SHA のままで、作業コピーに変更が無いことを、もう一度確かめる（ここで読む HEAD は、比べるためだけに使う。マニフェストには 2 の SHA を書く）。
-    6. 一時のディレクトリの中の 4 つ（`build/lrexos.ihx`・`build/lrexos.noi`・`build/rootfs.json`・`LICENSE`）を `build/dist/` に写し、`tools/manifest.ts` が `manifest.json` を書く（SHA と SDCC の版は、引数で渡す。SDCC の版は、4 の `make all` が確かめた版（一時のディレクトリの Makefile の `SDCC_REQUIRED`）。外側の make は SDCC を確かめないので、`SDCC_VERSION` を持たない）。
+    6. 一時のディレクトリの中の 4 つ（`build/lrexos.ihx`・`build/lrexos.noi`・`build/rootfs.json`・`LICENSE`）を `build/dist/` に写し、`tools/manifest.ts` が `manifest.json` を書く（版・SHA・SDCC の版は、引数で渡す。版は、一時のディレクトリの `VERSION`（作ったツリーのもの）。SDCC の版は、4 の `make all` が確かめた版（Makefile の `SDCC_REQUIRED`。3 で作業コピーに変更が無いことを確かめたので、一時のディレクトリの Makefile のものと同じ）。外側の make は SDCC を確かめないので、`SDCC_VERSION` を持たない）。
     7. 一時のディレクトリを消す。
-  - `tools/manifest.ts` の終了コードは、ほかの道具と同じ（0 = 書いた、1 = 検査に失敗（ファイルの欠け・余り・SHA の形の誤り）、2 = 使い方かファイルの誤り。1 と 2 のときは、`manifest.json` を書かない）。
-  - マニフェストのキーは、`name`（`"lrexos"`）・`version`（`VERSION`）・`commit`（2 の SHA。40 文字）・`sdcc`（`sdcc --version` の版）・`files`（4 つのファイルの `path`・`size`・`sha256`。名前の順）の 5 つ。JSON は 2 文字の字下げで、終わりに改行を 1 つ。
+  - `tools/manifest.ts` の終了コードは、ほかの道具と同じ（0 = 書いた、1 = 検査に失敗（ファイルの欠け・余り・SHA と版の形の誤り）、2 = 使い方かファイルの誤り。1 と 2 のときは、`manifest.json` を書かない）。
+  - マニフェストのキーは、`name`（`"lrexos"`）・`version`（`VERSION`）・`commit`（2 の SHA。40 文字）・`sdcc`（6 の SDCC の版。4 の `make all` が `sdcc --version` で確かめた版）・`files`（4 つのファイルの `path`・`size`・`sha256`。名前の順）の 5 つ。JSON は 2 文字の字下げで、終わりに改行を 1 つ。
+  - **細部**（Phase 5a Step 3 で決めた。オーナーに「選んだ点」として伝える）:
+    - レシピは Makefile に書く（別の道具を作らない）。一時のディレクトリは、`mktemp -d` で `$TMPDIR`（無ければ `/tmp`）の下に作る（リポジトリの外に置き、中の `make all` と git が、外のリポジトリの `build/` や `.git` を見ないようにする）。`git archive` は、一時のディレクトリの tar のファイルに書いてから、別のディレクトリに展開する（パイプでつなぐと、`git archive` の失敗を見落とすため）。
+    - **上書きを受けない**（Codex D1-C01・D1-M01。付録 B.37）: 外側の Makefile の `DIST_DIR`（`build/dist`）・`DIST_FILES`・`SDCC_REQUIRED`（`4.6.0`）は、`override` で固定する（コマンドの行と環境の変数で変えられない。`DIST_DIR` を変えられると、1 の `rm -rf` が任意のディレクトリを消す。`SDCC_REQUIRED` を変えられると、中の `make all` が確かめた版と違う版を、マニフェストに書く）。`SDCC_REQUIRED` の固定は、ふつうのビルドの SDCC の確かめにも及ぶ（4.6.0 のほかの版では、どの目標も作れない。要件 BLD-01）。レシピは、パスを引用符で囲む。
+    - 中の `make all` には、`env -i` で環境を空にして、`PATH`（SDCC と Node を探す）と `LC_ALL=C` だけを渡す。外側と同じ make のプログラム（`$(MAKE)` の値）を使うが、`$(MAKE)` をレシピに直接書かない（直接書くと、`make -n dist` でもレシピが動く。GNU Make の決まり）。`MAKEFLAGS` も渡らないので、コマンドの行の変数（`ROOTFS_DIR=…` など）と `-j` などは、中に届かない。
+    - `tools/manifest.ts` は、一時のディレクトリの中のもの（作ったツリーのもの）を、外側の `$(NODE)` で動かす。確かめること（1）: ディレクトリの中身が、ちょうど 4 つの通常のファイル（シンボリックリンクはたどらず、誤り。ディレクトリや `manifest.json` を含め、ほかのものは余り）。版が `数.数.数`（10 進。先頭に 0 を付けない）。SDCC の版が `4.6.0`（要件 BLD-01。Z80-Lens の取り込みの道具と同じ。道具の中の定数で、Makefile の `SDCC_REQUIRED` と同じであることを、テストで確かめる。Codex D1-M01）。コミットが 40 文字の小文字の 16 進。誤りは、すべてを並べて出す。JSON の形は `JSON.stringify(…, null, 2)` のもの（`files` の項目も、キーごとに 1 行。Z80-Lens の設計書 S4b-3 の例は項目を 1 行に書いているが、取り込みの道具は JSON として読むので、形は約束に含めない）。2 は、引数の数の誤り、ディレクトリやファイルを読めない、書けない。成功したら、版・コミット・ファイルの数を 1 行で出す。書くのは最後の 1 回で、書くのに失敗したら、書きかけを消す。直接動かしたかどうかは、`argv` のパスと自分のパスを、シンボリックリンクをたどった実際のパスで比べる（macOS の `$TMPDIR` は `/private/var` へのリンクの下にあり、そのまま比べると、何もせずに 0 で終わった。Step 3 のテストで見つけた）。レシピは、`manifest.ts` が 0 で終わっても、`manifest.json` が無ければ失敗とする。
+    - 理由: マニフェストのコミットから作ることと、失敗したら何も残さないことを、手元と CI で同じに守るため。版の形は、Z80-Lens の取り込みの道具（`数.数.数`）より狭くし、SDCC の版は、取り込みの道具と同じ `4.6.0` だけにして、道具が断るマニフェストを作らない。
   - `git archive` に入らないファイル（`export-ignore`）が、ビルドの入力から欠けないことを、Step 3 のテストで確かめる（追跡しているファイルの一覧と、`git archive` の一覧が同じ）。
   - `make`（`all`）には含めない。作業の途中（コミットしていない変更がある）でも、`make` が通るようにするため。配布物は、コミットしてから作る。
   - Z80-Lens は、`build/dist/` を、Z80-Lens の取り込みの道具（`scripts/import-lrexos.mjs`）で `os/lrexos/` に取り込む。道具は、ファイルの欠け・余り、大きさと SHA-256 の違い、マニフェストの形の誤りで、何も取り込まない。
-  - 理由: マニフェストのコミットから、同じ成果物を作り直せるようにする。**同じコミットから 2 回作った 4 つのファイルが、バイトで同じになることを、Step 3 で確かめる**（確かめるまでは、同じになるとは書かない）。v0.5.0 のタグを付けるときは、Z80-Lens に最後に取り込んだ成果物のコミットと、タグのコミットとで、ビルドの入力（ソース・Makefile・道具・`rootfs/`・VERSION）が同じであることを、`git diff` で確かめる。
+  - 理由: マニフェストのコミットから、同じ成果物を作り直せるようにする。**同じコミットから 2 回作った 4 つのファイルが、バイトで同じになることを、Step 3 で確かめる**（確かめるまでは、同じになるとは書かない）。Step 3 で、手元（macOS）で確かめた（`tests/tools/dist.test.ts`。別々の一時のディレクトリで 2 回作り、5 つのファイルが同じで、4 つは作業コピーの `make all` の成果物とも同じ）。Linux では、CI で同じテストが動いたときに確かめたことになる。v0.5.0 のタグを付けるときは、Z80-Lens に最後に取り込んだ成果物のコミットと、タグのコミットとで、ビルドの入力（ソース・Makefile・道具・`rootfs/`・VERSION）が同じであることを、`git diff` で確かめる。
 - **AD-30** 初期 FS のイメージ（`build/rootfs.json`）は、`tools/fs-image.ts` が、次の 3 つから作る（Phase 3 Step 4。要件 FS-08、CMD-04）。
   - 使い方: `node tools/fs-image.ts <出力.json> <rootfs のディレクトリ> [<アプリ.lrx>...]`。終了コードは `lrx-builder` と同じ（0 = 作った、1 = 検査に失敗、2 = 使い方かファイルの誤り。1 と 2 のときは、前の出力を消す。`executable-format.md` EF-13）。成功したら、エントリーの数と、ファイルの大きさの合計を 1 行で出す。
   - ①要件 FS-08 の 5 つのディレクトリ（`/bin`・`/dev`・`/etc`・`/home`・`/tmp`）を、いつも作る。②`rootfs/` の中のディレクトリと通常のファイルを、同じパスに置く。③渡された `.lrx` を、名前から `.lrx` を除いて `/bin` に置く（`build/bin/hello.lrx` は `/bin/hello`）。
@@ -763,7 +769,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 |---|---|---|
 | ホストの C | `tests/host/` | パスの正規化・行の解析（パイプの行の誤りと順。AD-24）・FD の表・デバイスの値の解釈・LRX の検査・エラーの文。BIOS はテスト用の実装（文字列のコンソール、メモリ上の小さな FS）に差し替える |
 | Z80 の実行 | `tests/z80/` | Z80-Lens の core で OS を起動し、UART で打って出力を確かめる。ABI・システムコール・コマンド・リダイレクト・パイプ（要件 TST-02 の 11 と AD-23 のテスト。HostFS が正常に答える場合に、行の終わりに一時ファイルと保留の出力が残らないこと。名前の選び方と消す時は HostFS の状態で確かめる。段のアプリから一時ファイルを守ること）・資源の解放・スタックの使用量 |
-| 道具 | `tests/tools/` | LRX と FS イメージの生成、大きさの検査。Makefile の決まり（失敗したリンクが成果物を残さない、`make check` の 4 つの検査が違反を見つける、警告の出るソースでビルドが失敗する） |
+| 道具 | `tests/tools/` | LRX と FS イメージの生成、大きさの検査。Makefile の決まり（失敗したリンクが成果物を残さない、`make check` の 4 つの検査が違反を見つける、警告の出るソースでビルドが失敗する）。配布物（`make dist`）とマニフェスト、FS イメージの検査の一致（Phase 5a Step 3） |
 
 - Z80 の実行テストの土台は、試作の `Machine`（付録 A.5）を発展させた `LrexMachine` とする。
   - 入力待ちは、入力を読む BIOS の関数（`bios_console_rx_ready`。番地は `.noi` から取る）の入口にブレークポイントを置き、受信 FIFO が空で、Break も立っていなければ「待っている」と判断する（1 区切りの単位ではなく、命令の単位で止まる）。
@@ -815,6 +821,16 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
     - `fs-image.ts` は、道具のテスト（`tests/tools/fs-image.test.ts`）で、正規の形・並びの順・骨組みのディレクトリ・AD-30 の各検査の誤りと終了コードを確かめる。
 - ホストのテストでシステムコールを確かめるときは、テスト用の BIOS が、`program_start`・`program_exit` の代わりを持つ（`bios.md` 8 章）。`program_start` は、テストが決めた C の関数（アプリの代わり。引数のブロックを `app_area` に置いて `syscall_dispatch` を呼ぶ）を呼び、`program_exit` は `longjmp` で `program_start` へ戻る。
 - ビルドのテスト（`tests/tools/build.test.ts`）は、本物の Makefile を、実行のたびに新しく作る置き場所（`build/test-*` の下）で動かす。本物の `obj/`・`build/` の成果物は作り直さない（`make check` の全体のテストも、専用の置き場所で動かす）。1 つのテストは、前のテストの成果物に頼らず、要るビルドを自分で用意する。作るヘッダ（`include/lrexos/version.h`）だけは置き場所を分けていないが、`npm test` の前の `make all test-apps link` が先に作るので、テストの間は変わらない。ヘッダが無いままテストを直接動かしたときに備えて、Makefile は、ヘッダを別の名前で書き終えてから名前を変えて置く（同時に動いたビルドが、書きかけを読まない）。
+- **配布物のテスト**（Phase 5a Step 3。AD-35。要件 REL-04）:
+  - `tests/tools/dist.test.ts` は、作業コピーの追跡しているファイルと、追跡していない（`.gitignore` に無い）ファイルを、OS の一時のディレクトリの下に新しく作る置き場所に写し、新しい git のリポジトリとしてコミットしてから、そこで `make dist` を動かす（手元の作業コピーにコミットしていない変更があっても動かせる。本物の `build/dist/` は作らない。置き場所を、ほかのビルドのテストと違ってリポジトリの外に置くのは、git が外側のリポジトリを見ないようにするため）。git と make は、git がリポジトリを選ぶ環境の変数（`GIT_DIR`・`GIT_WORK_TREE` など、`GIT_` で始まるもの）を除いて動かし、新しいリポジトリの最上位が置き場所であることを確かめてから使う（親の環境の変数で、本物のリポジトリを操作しないため。Codex D1-C02）。失敗の場合は、1 つずつ別のリポジトリで動かす（`reset --hard`・`clean` で戻さない）。`make dist` の一時のディレクトリは、`TMPDIR` で、テストごとの空のディレクトリに向け、終わった後に空であることを確かめる。
+  - 確かめること: 2 回作った 5 つのファイルが、バイトで同じ（1 回目は既定のまま。2 回目は、前の `build/` を残し、`ROOTFS_DIR`・`OBJ`・`BUILD`・`APP_C`・`DIST_DIR`・`DIST_FILES`・`SDCC_REQUIRED` をコマンドの行と環境の変数で上書きして。`DIST_DIR=docs` を渡しても `docs/` が消えず、マニフェストの SDCC の版は `4.6.0` のまま）。マニフェストの形（キーと順、字下げ、終わりの改行、版・コミット・SDCC の版、各ファイルの大きさと SHA-256）。4 つのファイルが、作業コピーの `make all` の成果物と同じ。
+  - 失敗（make の終了コード 2。前からあった `build/dist/` も、一時のディレクトリも残らない）: 追跡しているファイルの変更、追跡していないファイル、git のリポジトリでない、SDCC の版が違う（`PATH` の先に、違う版を出す `sdcc` を置く。外側の make が SDCC を確かめないことも、これで分かる）、作っている間に HEAD が変わる・作業コピーが変わる（`PATH` の先に置いた `node` が、`tools/fs-image.ts` を動かす前に、コミットする・ファイルを作る）、マニフェストを書けない・書かずに 0 で終わる（外側の `NODE` を、失敗するもの・何もしないものにする）。
+  - `tools/manifest.ts` は、道具のテスト（`tests/tools/manifest.test.ts`）で、書く形と、各検査の誤り・境界・複数の誤り・終了コードを確かめる。
+  - `git archive` の一覧: 本物のリポジトリの HEAD で、`git archive` の中のファイルの一覧が、`git ls-tree -r` の一覧と同じ。`export-ignore`・`export-subst` の属性を持つファイルが無い。
+- **FS イメージの検査の一致**（Phase 5a Step 3。5.2。Codex 4B1-M12）: `tests/tools/fs-image-agreement.test.ts` は、同じエントリーの並びを、`tools/fs-image.ts` の検査（`check`。`/dev` の中身だけは、`rootfs/dev` を置いた `buildFsImage`）と、Z80-Lens の Import（`createHostFs` の `importImage`。予約のディレクトリは `/dev`。JSON は `tools/fs-image.ts` の書き出し（`serialize`）で作る）に通し、両方が受けるか、両方が断るかを比べる。
+  - 断るときは、誤りの種類が対応すること（名前とパスの長さ → `name-too-long`、制御文字・`.`・`..`・空の名前 → `invalid-path`、同じパス → `duplicate-path`、深さ → `too-deep`、1 ファイルの大きさ → `file-too-large`、エントリーの数 → `too-many-entries`、合計 → `no-space`、`/dev` の中身 → `reserved-not-empty`）。上限は、ちょうどと 1 つ超えを試す。複数の誤りがあるときは、Z80-Lens が返す 1 つが、道具が並べた誤りのどれかに対応すること。
+  - 対象の外: UTF-8 として正しくない名前（JSON にできない）、名前の中の `/`（Z80-Lens ではパスの区切り）、骨組みのディレクトリと同じパスのファイル（要件 FS-08 の道具だけの決まり）、親の無いエントリー（道具はディレクトリをたどって作るので、起きない）。
+  - Z80-Lens は、CI では `z80-lens.ref` の SHA、手元では作業コピー（使う層が ref と違えば、`make link` が警告する。AD-17）。
 - lrexos のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を `@z80-lens/*` で import する（要件 REL-03。試作の `vitest.config.ts` と `tsconfig.json` の形）。
 - **AD-17** `@z80-lens/*` は `external/z80-lens/src/*` を指す。`external/z80-lens` は、`make link` が作るリンクとする（既定は隣の `../z80-lens`。`Z80_LENS_DIR` で変えられる）。手元では Z80-Lens の作業コピーを、CI では `z80-lens.ref` の SHA を隣に取り出したものを指す（6.2）。
   - `make link` は、テストが使う層（Phase 1 は `src/core`・`src/loader`。Phase 2 からは `src/hostfs` を足す）が `z80-lens.ref` のコミットと違うときに、警告を出す（止めない）。Z80-Lens の作業コピーが先へ進んでいても、使う層が同じなら警告は出ない。
@@ -2130,6 +2146,22 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消した
 
 - 不採用は無い。指摘の数は 25 → 14 → 10。今回の直しは、Step 3 と、Z80-Lens の各ステップの実装のレビューで、あわせて読んでもらう。
 
+### B.37 Phase 5a Step 3 のコードレビュー
+
+- 日付: 2026-12-21。道具と設定は B.1 と同じ。対象: `29d8fe9` から作業ツリーまで（`make dist`・`tools/manifest.ts`・VERSION 0.5.0・`docs/manual.md` 0.5・本書 0.62 と、テスト `manifest.test.ts`・`dist.test.ts`・`fs-image-agreement.test.ts`）。依頼文は `codex-review-prompt.md` の「Phase 5a Step 3 のコードレビュー」。指摘の番号の頭は `D1-`。
+- 結果: Critical 2・Major 1・Minor 0。「3 件を直して回帰のテストを足した後に、Step 3 をコミットして、Z80-Lens の Stage 4b のステップ 2 に進んでよい」、とした。
+- Codex が確かめたこと: AD-35 の 1〜7 の順とシェルの組み立て（コマンド置換の終了コード、`fail` の `exit`、サブシェル）、`env -i` が `MAKEFLAGS` などを渡さないこと、`make -n dist` が何も動かさないこと（GNU Make 3.81）、マニフェストが Z80-Lens の取り込みの道具の確かめ（SDCC の版を除く）に合うこと、一致のテストの対応の表 `KIND_OF` と、比べる範囲・範囲の外（4B1-M12 のとおり）、VERSION 0.5.0 の古いままの所が無いこと。`make dist` の実際の実行、Vitest、Linux での実行は、読み出し専用のため未確認。
+- 選んだ点: すべてに賛成（SDCC の版の出所は D1-M01、一時のリポジトリでのテストは D1-C02 を直すことが条件）。ほかの道具の「直接動かしたか」の比べ方を直さない判断にも賛成（Makefile は相対パスで動かすので当たらない。共通にするときに、そろえるとよい）。
+
+| ID | 重要度 | 指摘 | 裁定 | 反映先 |
+|---|---|---|---|---|
+| D1-C01 | Critical | `DIST_DIR` をコマンドの行で変えられ、引用符も無いので、`make dist DIST_DIR=docs` の 1 の `rm -rf` が、作業コピーの確かめより先に `docs` を消す（`make -n` で展開を確かめた） | 採用（`DIST_DIR`・`DIST_FILES` を `override` で固定し、レシピのパスを引用符で囲んだ。2 回目の `make dist` に `DIST_DIR=docs`・`DIST_FILES=README.md` を渡し、`docs/` が消えず、作業コピーも変わらないことを確かめるテストを足した） | AD-35、Makefile、`dist.test.ts` |
+| D1-C02 | Critical | テストの git が、親の `GIT_DIR`・`GIT_WORK_TREE`・`GIT_INDEX_FILE` などを受け継ぐ。後始末の `reset --hard`・`clean -fd` が、本物のリポジトリの変更を消しうる | 採用（git と make の環境から `GIT_` で始まる変数を除き、新しいリポジトリの最上位が置き場所であることを確かめてから使う。失敗の場合は 1 つずつ別のリポジトリにして、`reset`・`clean` を外した。親の環境の `GIT_DIR`・`GIT_WORK_TREE`・`GIT_INDEX_FILE` を、おとりのリポジトリに向けて置き、おとりが変わらず、`make dist` も新しいリポジトリの変更を見つけることを確かめるテストを足した。本物のリポジトリには向けない（隔離が崩れたときに、本物を操作しないため）） | 6.1、`dist.test.ts` |
+| D1-M01 | Major | 外側の `SDCC_REQUIRED` はコマンドの行で変えられ、中の `make all` には届かないので、4.6.0 で作った配布物に別の版を書ける。`manifest.ts` は形しか見ず、取り込みの道具が断る `4.5.0` を通す | 採用（`SDCC_REQUIRED` を `override` で固定した（ふつうのビルドの確かめにも及ぶ）。`manifest.ts` は SDCC の版が `4.6.0` であることを確かめ、その定数が Makefile と同じことをテストで確かめる。`4.5.0`・`4.6.1`・`5.0.0` のテストと、2 回目の `make dist` に `SDCC_REQUIRED=4.5.0` を渡すテストを足した） | AD-35、Makefile、`tools/manifest.ts`、`manifest.test.ts`、`dist.test.ts` |
+
+- 不採用は無い。
+- 直した後に確かめたこと（手元の macOS）: 3 件の直しを 1 つずつ戻すと、足したテストがそれぞれ失敗する（`DIST_DIR` の `override` を外すと、2 回目の `make dist` が `docs/` を消して「コミットしていない変更」で止まる。`SDCC_REQUIRED` の `override` を外すと、定数の比べと、2 回目の `make dist`（`manifest.ts` が `4.5.0` を断る）が失敗する。環境の変数を除くのをやめると、新しいリポジトリの最上位がおとりになり、失敗する）。直した後に、`make check`・`make test-host`・型検査・`npm test`（21 ファイル・958 件）が通る。
+
 ## 付録 C. 測定の記録
 
 （要件 MSR-01。各 Phase の終わりに、OS の大きさとスタックの使用量を足す。値は、`build/size.txt` と `build/stack.txt` の実測）
@@ -2512,3 +2544,5 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.59 | 2026-12-21 | Z80-Lens の Stage 4b の設計レビュー（付録 B.34。Critical 4・Major 13・Minor 8、すべて採用。全体の表は Z80-Lens の設計書 S4b-13）を反映した: AD-35 の配布物は、HEAD のツリーを一時のディレクトリに出して、既定のまま作り直す（作る前後の確かめ、2 回作ってバイトが同じことを Step 3 で確かめる）。FS イメージの検査の一致のテストの比べる範囲（5.2）。オーナーの合意（2026-12-21）を受けて、AD-12（7.3）・10 章の Phase 5a の行・13 章の表を、要件 0.21 の REL-07・20 章に合わせた（Z80-Lens の Stage 4b の受け入れの後に公開し、公開サイトで確かめてから Phase 5a を閉じる） |
 | 0.60 | 2026-12-21 | Z80-Lens の Stage 4b の設計の再レビュー（付録 B.35。Critical 1・Major 7・Minor 6、すべて採用。全体の表は Z80-Lens の設計書 S4b-14）を反映した: AD-35 の `make dist` の順（SHA を 1 回だけ取る、SDCC は一時のディレクトリの `make all` が確かめる、終了コードは `manifest.ts` だけで分ける、`export-ignore` の確かめ） |
 | 0.61 | 2026-12-21 | Z80-Lens の Stage 4b の設計の差分のレビュー（付録 B.36。Critical 1・Major 4・Minor 5、すべて採用。全体の表は Z80-Lens の設計書 S4b-15）を反映した: AD-35 の `make dist` の守れる範囲（単独で動かす、ふつうの失敗）、SDCC の版の取り方、5 の段の HEAD の役目 |
+| 0.62 | 2026-12-21 | Phase 5a Step 3: 配布物 `make dist` と `tools/manifest.ts` を作るときに決めた細部を、AD-35 に書いた（一時のディレクトリの置き場所、中の `make all` に渡す環境、版と SDCC の版の出所、`manifest.ts` の使い方と検査）。5.1・5.2 の表、6.1 のテストの表と、配布物のテスト・FS イメージの検査の一致のテスト（Codex 4B1-M12）。`VERSION` を `0.5.0` にした（AD-16） |
+| 0.63 | 2026-12-21 | Phase 5a Step 3 のコードレビュー（付録 B.37。Critical 2・Major 1、すべて採用）を反映した: AD-35 の `DIST_DIR`・`DIST_FILES`・`SDCC_REQUIRED` を `override` で固定し、レシピのパスを引用符で囲む（D1-C01・D1-M01）。`manifest.ts` は SDCC の版が `4.6.0` であることを確かめる（D1-M01）。6.1 の配布物のテストは、git がリポジトリを選ぶ環境の変数を除き、失敗の場合を別々のリポジトリで動かす（D1-C02） |

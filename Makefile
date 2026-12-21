@@ -12,6 +12,8 @@
 #   make check      大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
 #   make test-host  共通の部分と libc の C を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
 #   make link       Z80-Lens の作業コピーへのリンク（external/z80-lens）を作る。npm test の前に要る
+#   make dist       配布物（build/dist/。OS のイメージ・記号の一覧・初期 FS・LICENSE・manifest.json）。コミットしてから、
+#                   単独で動かす。HEAD のツリーを一時のディレクトリで作り直す（SDCC と Node は PATH から探す）
 #   make clean      obj/ と build/ と、作ったヘッダを消す
 #
 # 途中の成果物の置き場所（OBJ）と、成果物の置き場所（BUILD）は、変えられる（ビルドのテストが使う）。
@@ -33,8 +35,11 @@ VERSION := $(shell cat VERSION)
 # ---- SDCC の版（要件 BLD-01）。SDCC を使わない目標では確かめない ----
 # 版の行の例: 「SDCC : mcs51/z80/... TD- 4.6.0 #16555 (Linux)」。前後が空白の x.y.z を取り出す。
 # sed の式に「#」を書かない（GNU make の版によって、関数の中の「#」の扱いが違うため）。
-SDCC_REQUIRED := 4.6.0
-NO_SDCC_GOALS := clean link test-host check-common check-warnings check-loops
+# dist は、ここでは確かめず、一時のディレクトリの中の make all が確かめる（ここで止まると、dist の後始末に届かない。
+# docs/architecture.md の AD-35）。SDCC_REQUIRED は、コマンドの行と環境の変数で変えられない（override。make dist が
+# マニフェストに書く版を、中の make all が確かめた版と同じに保つ。Codex D1-M01。tools/manifest.ts の定数と同じ値）。
+override SDCC_REQUIRED := 4.6.0
+NO_SDCC_GOALS := clean link test-host check-common check-warnings check-loops dist
 ifneq ($(filter-out $(NO_SDCC_GOALS),$(or $(MAKECMDGOALS),all)),)
 SDCC_VERSION := $(shell $(SDCC) --version 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) .*/\1/p' | head -1)
 ifneq ($(SDCC_VERSION),$(SDCC_REQUIRED))
@@ -73,7 +78,7 @@ OS_C_OBJS   := $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
 KERNEL_OBJS := $(OS_ASM_OBJS) $(OS_C_OBJS)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings check-loops test-host link clean FORCE
+.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings check-loops test-host link dist clean FORCE
 
 all: kernel apps rootfs
 
@@ -373,6 +378,52 @@ link:
 	@ref=$$(cat z80-lens.ref); \
 	  if ! git -C external/z80-lens diff --quiet "$${ref}" -- $(Z80_LENS_LAYERS) 2>/dev/null; then \
 	    echo "link: 警告: Z80-Lens の作業コピーの $(Z80_LENS_LAYERS) が、z80-lens.ref ($${ref}) と違います" >&2; fi
+
+# ---- 配布物（docs/architecture.md の AD-35。要件 REL-04）----
+# 単独で動かす（make dist all のように、ほかの目標と一緒に動かさない）。順は AD-35 の 1〜7。1 の後は、どこで
+# 失敗しても、build/dist/ と一時のディレクトリを消し、理由を 1 行で出して、1 で終わる（make は 2 を返す）。消せな
+# かったときは、消せなかったものを出す（消したとは書かない）。
+# - HEAD のツリーを git archive で、リポジトリの外の一時のディレクトリに出し、環境を空にして（PATH と LC_ALL=C
+#   だけを渡す）、既定の変数のまま make all を動かす。MAKEFLAGS も渡らないので、コマンドの行の変数は中に届かない。
+#   前のビルドの build/・obj/ と、作業コピーの作ったヘッダは使わない。
+# - 中の make には、外側と同じ make のプログラムを使う。レシピに $(MAKE) を直接書くと、make -n dist でもレシピが
+#   動くので、別の名前（DIST_MAKE）を通す。
+# - git archive は、tar のファイルに書いてから展開する（パイプでつなぐと、git archive の失敗を見落とす）。
+# - 版は、作ったツリーの VERSION。SDCC の版は SDCC_REQUIRED（override で固定。中の make all が確かめた版。3 で作業
+#   コピーに変更が無いことを確かめたので、一時のディレクトリの Makefile のものと同じ）。マニフェストは、作ったツリーの
+#   tools/manifest.ts が書く。manifest.ts が 0 で終わっても、manifest.json が無ければ失敗とする。
+# - DIST_DIR と DIST_FILES は、コマンドの行と環境の変数で変えられない（override。変えられると、1 の rm -rf が任意の
+#   ディレクトリを消す。Codex D1-C01）。パスは引用符で囲む。
+override DIST_DIR   := build/dist
+override DIST_FILES := build/lrexos.ihx build/lrexos.noi build/rootfs.json LICENSE
+DIST_MAKE := $(MAKE)
+
+dist:
+	@rm -rf '$(DIST_DIR)' || { echo "dist: $(DIST_DIR) を消せません" >&2; exit 1; }; \
+	work=; \
+	clean_up() { \
+	  rm -rf '$(DIST_DIR)' || echo "dist: $(DIST_DIR) を消せませんでした" >&2; \
+	  if [ -n "$$work" ]; then rm -rf "$$work" || echo "dist: 一時のディレクトリ $$work を消せませんでした" >&2; fi; \
+	}; \
+	fail() { echo "dist: $$1" >&2; clean_up; exit 1; }; \
+	sha=$$(git rev-parse --verify --quiet HEAD 2>/dev/null) && [ -n "$$sha" ] || fail "git で HEAD のコミットを読めません"; \
+	changes=$$(git status --porcelain --untracked-files=all 2>/dev/null) || fail "git で作業コピーの状態を読めません"; \
+	[ -z "$$changes" ] || fail "コミットしていない変更があります（git status で確かめ、コミットしてから動かしてください）"; \
+	tmp=$${TMPDIR:-/tmp}; \
+	work=$$(mktemp -d "$${tmp%/}/lrexos-dist.XXXXXX") || fail "一時のディレクトリを作れません"; \
+	git archive --format=tar -o "$$work/src.tar" "$$sha" || fail "git archive が失敗しました"; \
+	{ mkdir "$$work/src" && tar -xf "$$work/src.tar" -C "$$work/src"; } || fail "git archive の出力を展開できません"; \
+	(cd "$$work/src" && env -i PATH="$$PATH" LC_ALL=C $(DIST_MAKE) all) || fail "一時のディレクトリの make all が失敗しました"; \
+	now=$$(git rev-parse --verify --quiet HEAD 2>/dev/null) || fail "git で HEAD のコミットを読み直せません"; \
+	[ "$$now" = "$$sha" ] || fail "作っている間に HEAD が変わりました（$$sha → $$now）"; \
+	changes=$$(git status --porcelain --untracked-files=all 2>/dev/null) || fail "git で作業コピーの状態を読み直せません"; \
+	[ -z "$$changes" ] || fail "作っている間に作業コピーが変わりました"; \
+	mkdir -p '$(DIST_DIR)' || fail "$(DIST_DIR) を作れません"; \
+	for file in $(DIST_FILES); do cp "$$work/src/$$file" '$(DIST_DIR)/' || fail "$$file を写せません"; done; \
+	version=$$(cat "$$work/src/VERSION") || fail "VERSION を読めません"; \
+	$(NODE) "$$work/src/tools/manifest.ts" '$(DIST_DIR)' "$$version" "$$sha" '$(SDCC_REQUIRED)' || fail "マニフェストを書けません"; \
+	test -f '$(DIST_DIR)/manifest.json' || fail "マニフェストがありません（tools/manifest.ts が書かずに終わった）"; \
+	rm -rf "$$work" || fail "一時のディレクトリ $$work を消せません"
 
 clean:
 	rm -rf $(OBJ) $(BUILD) $(GENERATED_H)

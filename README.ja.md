@@ -7,11 +7,12 @@ C 言語を主体とし、CPU 固有の部分だけをアセンブラで書き�
 最初の動作プラットフォームは、ブラウザーで動く Z80 シミュレーター [Z80-Lens](https://github.com/rex0220/z80-lens) です。
 Linux や POSIX との互換ではなく、OS 全体を読んで、動かして、変えて、観察できる規模を目指します。
 
-> **現在の状況: Phase 3（v0.3.0）完了。**
+> **現在の状況: Phase 4（v0.4.0）完了。**
 > Z80-Lens の core の上（lrexos モードと HostFS）で、ヘッドレスのテストとして起動し、起動の表示を出して、常駐シェルで `help`・`cd`・`pwd`・`echo`・`reboot` が動きます。
 > カーネルは、パスの解決、FD の表、`/dev`、HostFS のファイルの読み書きを持ちます。
-> OS と別にビルドした C のプログラム（LRX。小さな libc とリンクする）が、システムコールで動きます。初期 FS の `/bin` に `hello`・`ls`・`cat` があり、シェルは `/bin` からコマンドを探します。
-> リダイレクト・パイプと、ほかの外部コマンドは、まだありません（Phase 4）。Z80-Lens のブラウザーの画面でも、まだ動きません（Phase 5a）。
+> OS と別にビルドした C のプログラム（LRX。小さな libc とリンクする）が、システムコールで動きます。初期 FS の `/bin` に外部コマンドの `hello`・`ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` があり、シェルは `/bin` からコマンドを探します。
+> シェルは、リダイレクト（`<`・`>`・`>>`）とパイプ（一時ファイルを使い、段を順に実行する）を扱います。`/dev/led` と `/dev/dip` を読み書きできます。エラーの表示の形は、そろえています。
+> 使い方は [docs/manual.md](docs/manual.md)（操作マニュアル）にあります。Z80-Lens のブラウザーの画面では、まだ動きません（Phase 5a）。
 > 仕様は [docs/](docs/) にあります。入口は [docs/requirements.md](docs/requirements.md)（要件）と [docs/architecture.md](docs/architecture.md)（全体の設計）です。
 > ベースラインの開発計画は [docs/LrexOS-development-plan-v0.4.md](docs/LrexOS-development-plan-v0.4.md) です。
 
@@ -32,7 +33,7 @@ make all test-apps link   # npm test の前に: 確認用のプログラムと�
 npm test         # Z80-Lens の core で OS とプログラムを動かす。道具とビルドもテストする
 ```
 
-今の OS は、コードが約 8.8 KiB、変数が約 0.8 KiB です。実測は [docs/architecture.md](docs/architecture.md) の付録 C にあります。
+今の OS は、コードが約 10.8 KiB、変数が約 0.9 KiB です。実測は [docs/architecture.md](docs/architecture.md) の付録 C にあります。
 
 ## ライセンス
 

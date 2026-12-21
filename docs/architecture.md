@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.57（Phase 5a Step 1: SDCC が誤ったコードを出す形の検査）　2026-12-21
+版 0.59（Phase 5a Step 2: Z80-Lens の Stage 4b の設計と、配布物 `make dist`。Codex の設計レビュー B.34 の反映）　2026-12-21
 
 ## 0. この文書について
 
@@ -655,13 +655,13 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 
 | 目標 | 作るもの |
 |---|---|
-| `make`（`all`） | `kernel`・`apps`・`rootfs`（`dist` は、Phase 5a から足す） |
+| `make`（`all`） | `kernel`・`apps`・`rootfs`（`dist` は含めない。AD-35） |
 | `make kernel` | `build/lrexos.ihx`・`.noi`・`.map`、`build/size.txt` |
 | `make libc` | `build/libc/lrexos.lib`（libc のライブラリ。`abi-z80.md` AB-08）。作ったときの入力の一覧を `build/inputs/` に書く（AD-29） |
 | `make apps` | `build/bin/*.lrx`（外部コマンド 11 本。`hello` を含む。Phase 3 は `hello`・`ls`・`cat`） |
 | `make test-apps` | `build/test-apps/*.lrx`（`tests/z80/apps/` の確認用のアプリ。`all` には含めない。`npm test` の前に作る） |
 | `make rootfs` | `build/rootfs.json`（初期 FS。`rootfs/` ＋ `make apps` の `.lrx`。AD-30） |
-| `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・マニフェスト） |
+| `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・`LICENSE`・マニフェスト。AD-35。Phase 5a Step 3 で足す） |
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行。テストごとに、組み立てたときの入力の一覧を `build/inputs/host/` に書く（AD-29） |
 | `make check` | 大きさの検査（`check-size`。2.3）、共通の部分と libc の C の検査（`check-common`。AD-01・`syscall.md` SC-30）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）、SDCC 4.6.0 が誤ったコードを出す `for` の形の検査（`check-loops`。`abi-z80.md` 8.4 の AB-09）。4 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
 | `make link` | `external/z80-lens`（Z80-Lens の作業コピーへのリンク。AD-17） |
@@ -686,7 +686,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - あわせて、OS の C のソースの include（`#include`・`#include_next`・`#import`）の名前が、`<….h>` か `"….h"` の形であることを確かめる。ほかの名前のファイル（`"table.inc"` など）や、マクロで書いた名前は、失敗にする。検査が調べるのは `.c` と `.h` だけで、ほかのファイルに `#pragma` を置いて取り込む形を、見つけられないためである。どのヘッダを使ってよいかは、ここでは見ない（共通の部分は `check-common` が見る）。
 - `check-loops` は、OS・libc・アプリ・確認用のアプリの C のソース（`check-warnings` の `#pragma` の検査と同じディレクトリ）に、SDCC 4.6.0 が最初の判定を落としたコードを出す `for` の形（`abi-z80.md` AB-09）が無いことを確かめる（`tools/check-source.ts` の `loop`。読み方は 1.2 と同じ）。見つける形は、実測した形より広く取り、`abi-z80.md` 8.4 で決める。ホストの C コンパイラは正しいコードを出すので、ホストのテストでは見つからないためである（Phase 5a Step 1。オーナーの判断）。
 - 途中の成果物（`.rel`・`.lst`・`.sym`・`.asm` と、OS のリンカーの出力）は `obj/` に、使う成果物は `build/` に置く（libc とアプリの C のオブジェクトは、用途ごとに `obj/lib/`・`obj/app/`・`obj/test-app/` に置く。アプリのリンカーの出力は、ライブラリと組なので `build/link/` に置く。AD-29）。2 つの置き場所は、`make OBJ=… BUILD=…` で変えられる（ビルドのテストが、本物の成果物を壊さずに、失敗するビルドを起こすのに使う）。
-- 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`。Phase 3 Step 3: `libc`・`apps`・`test-apps` を足す。Step 4: `rootfs` を足す）。
+- 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`。Phase 3 Step 3: `libc`・`apps`・`test-apps` を足す。Step 4: `rootfs` を足す。Phase 5a Step 3: `dist` を足す）。
 - **AD-29** アプリ（外部コマンドと確認用のアプリ）のビルドは、次のとおりとする。
   - 1 つのアプリは 1 つの C のファイルから作り、LRX の名前はファイルの名前とする（`apps/hello/hello.c` → `build/bin/hello.lrx`）。コンパイルの設定は `abi-z80.md` 8.1・8.2 のとおり（`-Ilibc/include -Iinclude`、アプリだけ `--disable-warning 323`）。
   - C のオブジェクトは、コンパイルの設定が用途で違うので、用途ごとの場所に、ソースのパスのまま置く: libc は `obj/lib/`、アプリは `obj/app/`、確認用のアプリは `obj/test-app/`（`obj/app/apps/hello/hello.rel`）。同じソースを別の用途に使っても、ほかの用途の設定で作ったオブジェクトを使わない（Phase 3 の 5 回目の再レビュー Q1-M02。計画 16.3 の例のファイルは、確認用のアプリのときだけ warning 85 を消す）。OS の C と、OS と libc のアセンブラは、`obj/` の下にソースのパスのまま置く（アセンブラの設定は同じ）。
@@ -725,9 +725,18 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `fs-image.ts` | `rootfs/` と、`make apps` の `.lrx` → `rootfs.json`（パスの順・base64・要件 FS-02 と FS-05 の検査。AD-30） |
 | `check-size.ts` | `.map`（と突き合わせの `.noi`）・`.ihx` → 配置と大きさの検査（2.3） |
 | `check-source.ts` | C のソースのディレクトリ → 共通の部分の検査（`common`。1.2）、`#pragma` の検査（`pragma`。5.1）、SDCC が誤ったコードを出す `for` の形の検査（`loop`。5.1、`abi-z80.md` AB-09） |
-| `manifest.ts` | `build/dist/` → `manifest.json`（版・コミットの SHA・各ファイルの SHA-256・SDCC の版） |
+| `manifest.ts` | `build/dist/` → `manifest.json`（名前・版・コミットの SHA・SDCC の版・各ファイルの大きさと SHA-256。AD-35） |
 
-- FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方に同じ正しい例と誤りの例を通すテストを置く。
+- FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方を比べるテストを置く（Phase 5a Step 3。Z80-Lens の設計書 S4b-10 のステップ 1）。比べる範囲（Codex の設計レビュー 4B1-M12。付録 B.34）: `tools/fs-image.ts` はディレクトリと生のバイトからエントリーを作り、Z80-Lens は JSON と Base64 を読むので、同じ入力を両方に通せるのは、名前・パス・重なり・上限など、両方に入口がある検査だけ。それを、対応するエントリーで比べる。`tools/fs-image.ts` が作った正しい JSON を、Z80-Lens（`z80-lens.ref` の SHA）が読めることも確かめる。JSON に固有の誤り（壊れた JSON・Base64・版の違い）は、Z80-Lens の側だけで確かめる。
+- **AD-35** 配布物（`make dist`。Phase 5a Step 3）は、次のとおりとする（要件 REL-04。Z80-Lens の設計書 S4b-3）。
+  - **マニフェストのコミットから作る**（Codex の設計レビュー 4B1-C03。付録 B.34）: 前のビルドの `build/`・`obj/` と、作業コピーの生成物（`include/lrexos/version.h` など）を使わない。HEAD のツリーを `git archive` で空の一時のディレクトリに出し、そこで、環境の変数を消して（`PATH` などの最小だけを渡す）、既定の変数のまま `make all` を動かす。コマンドの行と環境の変数での上書き（`ROOTFS_DIR`・`OBJ`・`BUILD` など）は、受けない。
+  - 作る前と、作った後に、HEAD のコミットが同じで、作業コピーに変更が無いことを確かめる。違えば失敗する。
+  - 一時のディレクトリの中の 4 つ（`build/lrexos.ihx`・`build/lrexos.noi`・`build/rootfs.json`・`LICENSE`）を `build/dist/` に写し、`tools/manifest.ts` が `manifest.json` を書く。前の `build/dist/` は、先に消す。一時のディレクトリは、成功しても失敗しても消す。
+  - マニフェストのキーは、`name`（`"lrexos"`）・`version`（`VERSION`）・`commit`（`git rev-parse HEAD` の 40 文字）・`sdcc`（`sdcc --version` の版）・`files`（4 つのファイルの `path`・`size`・`sha256`。名前の順）の 5 つ。JSON は 2 文字の字下げで、終わりに改行を 1 つ。
+  - 作業コピーに、コミットしていない変更があれば（`git status --porcelain` が何かを出す。追跡していないファイルを含み、`.gitignore` のものは除く）、マニフェストを書かずに失敗する（終了コード 1）。git が使えないときも失敗する（2）。どのときも、`build/dist/` を消す。
+  - `make`（`all`）には含めない。作業の途中（コミットしていない変更がある）でも、`make` が通るようにするため。配布物は、コミットしてから作る。
+  - Z80-Lens は、`build/dist/` を、Z80-Lens の取り込みの道具（`scripts/import-lrexos.mjs`）で `os/lrexos/` に取り込む。道具は、ファイルの欠け・余り、大きさと SHA-256 の違い、マニフェストの形の誤りで、何も取り込まない。
+  - 理由: マニフェストのコミットから、同じ成果物を作り直せるようにする。**同じコミットから 2 回作った 4 つのファイルが、バイトで同じになることを、Step 3 で確かめる**（確かめるまでは、同じになるとは書かない）。v0.5.0 のタグを付けるときは、Z80-Lens に最後に取り込んだ成果物のコミットと、タグのコミットとで、ビルドの入力（ソース・Makefile・道具・`rootfs/`・VERSION）が同じであることを、`git diff` で確かめる。
 - **AD-30** 初期 FS のイメージ（`build/rootfs.json`）は、`tools/fs-image.ts` が、次の 3 つから作る（Phase 3 Step 4。要件 FS-08、CMD-04）。
   - 使い方: `node tools/fs-image.ts <出力.json> <rootfs のディレクトリ> [<アプリ.lrx>...]`。終了コードは `lrx-builder` と同じ（0 = 作った、1 = 検査に失敗、2 = 使い方かファイルの誤り。1 と 2 のときは、前の出力を消す。`executable-format.md` EF-13）。成功したら、エントリーの数と、ファイルの大きさの合計を 1 行で出す。
   - ①要件 FS-08 の 5 つのディレクトリ（`/bin`・`/dev`・`/etc`・`/home`・`/tmp`）を、いつも作る。②`rootfs/` の中のディレクトリと通常のファイルを、同じパスに置く。③渡された `.lrx` を、名前から `.lrx` を除いて `/bin` に置く（`build/bin/hello.lrx` は `/bin/hello`）。
@@ -904,7 +913,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 
 - **AD-12** Z80-Lens は main への push で公開サイトに出る。要件 REL-07 を守るため、次のように分ける。
   - Phase 2〜4: core と `src/hostfs/` の変更（Z-01〜Z-04）は main に入れてよい。lrexos モードは URL からも画面からも選べないので、利用者には見えない。Standard・CP/M の回帰テストで変わらないことを確かめる。
-  - Phase 5a: 画面の変更（Z-05〜Z-07）は main とは別のブランチで進め、Phase 5a の完了条件を満たしてから main に入れる。
+  - Phase 5a: 画面の変更（Z-05〜Z-07）は main とは別のブランチで進め、Z80-Lens の Stage 4b の受け入れ（公開の前に確かめる完了条件）が済んでから main に入れる（公開）。Phase 5a は、公開サイトで完了条件を確かめてから閉じる（要件 20 章。2026-12-21 のオーナーの判断。付録 B.34 の 4B1-C04）。
   - Z80-Lens 自体の画面の改善（Z80-Lens の要件書の Stage UI-1〜UI-3、v1.8.0〜v1.10.0）は、REL-07 の外なので、この分け方の対象ではない（Z80-Lens の進め方で main に入る）。
 - **AD-13** 版の対応は次のとおりとする。
 
@@ -961,7 +970,7 @@ lrexos                                         Z80-Lens
 | 2 | Z80-Lens: Stage 4 の要件を追記 → 方式 B（Z-02）→ `HostFsService` と `src/hostfs/`（Z-04）→ HostFS のデバイス（Z-03）→ `'lrexos'` モード（Z-01）。lrexos: `z80-lens.ref` を更新 → `bios_fs_*` と転送 → `fs/path.c` → FD の表と `/dev` の表 → `cd`・`pwd` | Z80-Lens: HostFS の単体・プロトコル・R1〜R12・回帰。lrexos: 境界の長さの転送、ファイルとディレクトリの操作、パス |
 | 3 | `include/lrexos` の約束 → RST 08h の入口と振り分け → LRX と `lrx-builder` → ローダー → `crt0` と libc → `hello`・`ls`・`cat` → `fs-image`（`/bin` を入れた初期 FS） | ABI、システムコール、ポインタの検査、不正な LRX の拒否、資源の解放 |
 | 4 | リダイレクト → パイプ（AD-23、AD-24）→ `/dev` のデバイス → `ls -1`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` → エラーの統一 → 操作マニュアル | 要件 TST-02 の 2・3・4・7・9・11 |
-| 5a | Z80-Lens（別のブランチ）: 取り込み（Z-05）→ モードと画面（Z-06・Z-07）→ ファイルの画面 → 履歴の容量（Z-10）→ ブラウザーでの確認 → main に入れて v2.0.0 | 要件 TST-02 の 5・8・10、画面、FS イメージの検査の一致 |
+| 5a | `make check` に AB-09 の検査（Step 1）→ Z80-Lens の Stage 4b の要件と設計（Step 2）→ `make dist` とマニフェスト（AD-35）・VERSION 0.5.0・FS イメージの検査の一致のテスト（Step 3）→ Z80-Lens（別のブランチ）: 取り込み（Z-05）・結合テスト → `Workbench`・解説の層（Z-07）・履歴の容量（Z-10）→ モードと画面（Z-06）→ ファイルの画面 → 仕上げとブラウザーでの確認 → 受け入れ → 公開（LrexOS を公開、main に入れて v2.0.0）→ 公開サイトでの確かめ（ここで Phase 5a を閉じる）。Z80-Lens の側の細部と順は、Z80-Lens の設計書 S4b-10 | 要件 TST-02 の 5・8・10、画面、FS イメージの検査の一致 |
 | 6 | 変異テスト、性能の測定、異常系、Codex 最終レビュー、README・開発ガイド、リリース | 要件 TST-02 のすべて |
 
 - **AD-34** 操作マニュアル（Phase 4。計画 Phase 4 の「操作マニュアル」）は、`docs/manual.md` に日本語で書く。正本ではない（設計書と食い違ったら、マニュアルを直す）。
@@ -994,7 +1003,7 @@ lrexos                                         Z80-Lens
 | 履歴の容量 | 転送が履歴を多く使う。Phase 5a で容量を見直す（Z-10） |
 | パイプの一時ファイル | 段の出力を HostFS の `/tmp` に書くので、1 ファイルの上限（1 MiB）と FS の空きに当たり、転送で履歴も使う。制約として利用者向けの文書に書く（要件 SH-07）。既にある名前のファイルを使わず、利用者のファイルを壊さない。シェルが作ったものだけを、要らなくなったら消し、消すのを試すまで段のアプリから守る。行の途中で CPU を止めて同じ名前にアップロードしたファイルは守らない（結果を決めない。オーナーの判断）。Reset で残ったものと消せなかったものは、利用者が消す（AD-23） |
 | 2 つのリポジトリの版のずれ | `z80-lens.ref` の SHA、マニフェストのハッシュ、プロトコルの版の 3 つで確かめる |
-| 公開サイトへの影響 | Phase 5a まで lrexos モードを画面に出さない（AD-12）。回帰テスト |
+| 公開サイトへの影響 | Z80-Lens の Stage 4b の受け入れまで lrexos モードを画面に出さない（AD-12）。回帰テスト |
 | Ctrl-C で止まらないアプリ | 割り込みを使わない設計の制約として文書に書き、Reset で戻す |
 | アプリが OS を壊す | 制約として文書に書く。Reset で OS を置き直す。予期しない RST で止める（AD-04） |
 | ページの終了で変更が失われる | 変更の表示と、離れる前の確認 |
@@ -1031,7 +1040,7 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-09 | HostFS のエラーのコードを LrexOS のエラー番号と同じ値にすることを推奨する | BIOS の変換が単純になり、観察しやすい |
 | AD-10 | HostFS を History の対象に入れず、ホスト側の変更の入口と、状態を変えるポートの操作・デバイスの Reset に、Board が検査を渡す | 要件 HFS-06 と、方式 B の「状態を変える前に拒否」を両立する。`DeviceChange` を出さないデバイスの抜け道を塞ぐ |
 | AD-11 | 道具は TypeScript で書き、Node 24 でそのまま動かす | JSON と base64 を短く正確に扱える。依存を増やさない |
-| AD-12 | LrexOS のための Z80-Lens の画面の変更は、Phase 5a まで別のブランチで進める | main は公開サイトに直結しているため（要件 REL-07） |
+| AD-12 | LrexOS のための Z80-Lens の画面の変更は、Stage 4b の受け入れ（公開の前）まで別のブランチで進める。Phase 5a は、公開サイトで確かめてから閉じる | main は公開サイトに直結しているため（要件 REL-07） |
 | AD-13 | Z80-Lens v2.0.0 を Phase 5a（LrexOS v0.5.0）で出し、v2.1.0 で LrexOS v1.0.0 を取り込む | Phase 5a の完了条件が「一般の利用者が使える」ため |
 | AD-14 | `'forbid'` のボードは、Board が作って各部品に渡す門（開・過去位置・Reset が要る）で、新しい実行と状態の変更を決める。History の再生と Board の Reset は門を見ない内部の道を使う。`board.cpu` などは公開のまま残す | 公開の部品から History を通らずに実行・変更できる道を、外せない 1 つの仕組みで塞ぐ。立て直しの道（Reset）を残す。型を絞ると Z80-Lens のテストの大きな書き換えになり、`'truncate'` の動きも変わるため、門の方式にした |
 | AD-15 | カーネルとシェルの内部の宣言は `kernel/kernel.h`・`shell/shell.h` に置き、相対パスで include する。小さな共通の関数は `kernel/klib.c` に集める | 内部の関数をアプリから見える `include/lrexos/` に出さない。include のパスを増やさない |
@@ -2065,6 +2074,24 @@ Step 1 で、使い捨ての試作（`prototypes/phase0/`。Phase 1 で消した
 
 - 不採用は無い。指摘の数は 5 → 2（Critical 1 → 0、Major 2 → 1、Minor 2 → 1）。Phase 4 の Codex のレビューは、T1〜T4（B.30）と再レビュー 3 回（B.31〜B.33）で、指摘は 17 → 3 → 5 → 2 だった。
 
+### B.34 Z80-Lens の Stage 4b の設計レビュー（Phase 5a Step 2）
+
+- 日付: 2026-12-21。道具と設定は B.1 と同じ。対象: Z80-Lens の設計書の Stage 4b の節（S4b-1〜S4b-12。コミットの前）と、本書 0.58 の AD-35（コミットの前）。Z80-Lens の要件書の Stage 4b の節（`b4da769`）、Z80-Lens と LrexOS（`20e8869`）のソースと照らしてもらった。指摘の番号の頭は `4B1-`。
+- 結果: Critical 4・Major 13・Minor 8。結論は「指摘を直してから」。設計の大枠は妥当で、作り直しは要らない。Z80-Lens の core を変えずに済む、という判断は正しい、とした。
+- 裁定: 25 件すべてを採用した。**全体の表と直し方は、Z80-Lens の設計書 S4b-13 に記録した**（指摘の多くは Z80-Lens の側のため）。ここには、LrexOS に関わる 4 件を書く。
+- Claude が確かめたこと: 4B1-C04 の REL-07・AD-12・20 章の文（下）。4B1-C03 で、`tools/` が `node:` と自分のファイルだけを import すること（一時のディレクトリで作り直せる）。Makefile の `OBJ`・`BUILD` が `?=` で、上書きできること。
+
+| ID | 重要度 | 指摘 | 裁定 | 反映先 |
+|---|---|---|---|---|
+| 4B1-C03 | Critical | 作業コピーの変更だけを確かめても、前のビルドの `build/`・`obj/` や、上書きした変数（`ROOTFS_DIR`）で作った成果物を、マニフェストのコミットのものとして配れてしまう | 採用（HEAD のツリーを `git archive` で一時のディレクトリに出し、環境の変数を消して、既定のまま作り直す。作る前後で HEAD と作業コピーを確かめる。2 回作ってバイトが同じことを Step 3 で確かめる） | AD-35 |
+| 4B1-C04 | Critical | REL-07（「Phase 5a が完了するまで、公開サイトを変えない」）と AD-12（「Phase 5a の完了条件を満たしてから main に入れる」）は、Phase 5a の完了条件（一般の利用者が公開サイトで使える）と、順が回る | 採用（「公開の前の受け入れ」を main に入れる条件、「公開の後の確かめ」を Phase 5a を閉じる条件に分ける。要件の文を変えるので、直す案を Z80-Lens の設計書 S4b-11 の 2 に書いた。**オーナーが合意した（2026-12-21）**ので、要件 0.21 の変更履歴に書いてから、REL-07・20 章・AD-12 を直した） | 要件 REL-07・20 章・付録 B の表（0.21）、AD-12、10 章、13 章の表 |
+| 4B1-M12 | Major | FS イメージの検査の一致のテストで、`tools/fs-image.ts` は JSON を読まないので、同じ誤りの JSON を両方に通せない | 採用（比べるのは、両方に入口がある検査だけ。正しい JSON を Z80-Lens が読めることを確かめる。JSON に固有の誤りは Z80-Lens だけ） | 5.2 の FS イメージの検査の行 |
+| 4B1-m01 | Minor | Z80-Lens の設計書が引く本書の版が古い（0.57） | 採用（0.59 にした） | Z80-Lens の設計書 |
+
+- ほかに、LrexOS の作業に関わるもの: 配る LrexOS の `LICENSE` を、Z80-Lens のサイト（`dist/lrexos-LICENSE.txt`）に入れる（4B1-M09。Z80-Lens の側の作業）。操作マニュアルに、パイプの途中で止めて `/tmp` に置かない注意を入れる（4B1-m08。Phase 5a の仕上げ）。最後に取り込む成果物の版が 0.5.0 であることを、リリースの前に確かめる（4B1-m05）。
+- オーナーの判断（2026-12-21。「推奨のとおり」）: 履歴の容量は 500,000 を仮に置き、Z80-Lens のステップ 6 のブラウザの測定で決め直す。公開の順は案 A（Z80-Lens の `stage-4b` は、LrexOS を公開するまで手元だけに置く）。REL-07・AD-12 の文を直す（上）。Z80-Lens の CLAUDE.md の構成図と、Z80-Lens の要件書の回帰の文を直す。
+- 再レビュー: 直した範囲が広いので、Step 3 に入る前に、Codex に再レビューを頼む。
+
 ## 付録 C. 測定の記録
 
 （要件 MSR-01。各 Phase の終わりに、OS の大きさとスタックの使用量を足す。値は、`build/size.txt` と `build/stack.txt` の実測）
@@ -2443,3 +2470,5 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.55 | 2026-12-21 | Phase 4 のコードの再レビュー（2 回目。付録 B.32。Critical 1・Major 2・Minor 2、すべて採用）を反映した: AD-34 のテストの読み方を、マニュアルの書き方を限る形にした（枠は ```` ```console ````・```` ```text ```` だけ、`<!--` と `<` で始まる行は注だけ。Markdown の部品は使わない）。AD-33 のテストの名前は、表の行ごとに書く。操作マニュアルの例の直しは `manual.md` 0.4 |
 | 0.56 | 2026-12-21 | Phase 4 のコードの再レビュー（3 回目。付録 B.33。Major 1・Minor 1、すべて採用）を反映した: AD-34 のテストは、行を CommonMark と同じく LF・CRLF・CR で分ける |
 | 0.57 | 2026-12-21 | Phase 5a Step 1: `make check` に `check-loops`（SDCC 4.6.0 が誤ったコードを出す `for` の形を、`tools/check-source.ts` の `loop` で探す。`abi-z80.md` AB-09）を足した（5.1、5.2、6.1。オーナーの判断） |
+| 0.58 | 2026-12-21 | Phase 5a Step 2: Z80-Lens の Stage 4b の要件（Z80-Lens の要件書。`b4da769`）と設計（Z80-Lens の設計書の Stage 4b の節）を書いた。配布物 `make dist` とマニフェストを決めた（AD-35。`all` に含めない、コミットしていない変更があれば失敗）。5.1、5.2、10 章の Phase 5a の行 |
+| 0.59 | 2026-12-21 | Z80-Lens の Stage 4b の設計レビュー（付録 B.34。Critical 4・Major 13・Minor 8、すべて採用。全体の表は Z80-Lens の設計書 S4b-13）を反映した: AD-35 の配布物は、HEAD のツリーを一時のディレクトリに出して、既定のまま作り直す（作る前後の確かめ、2 回作ってバイトが同じことを Step 3 で確かめる）。FS イメージの検査の一致のテストの比べる範囲（5.2）。オーナーの合意（2026-12-21）を受けて、AD-12（7.3）・10 章の Phase 5a の行・13 章の表を、要件 0.21 の REL-07・20 章に合わせた（Z80-Lens の Stage 4b の受け入れの後に公開し、公開サイトで確かめてから Phase 5a を閉じる） |

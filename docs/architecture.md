@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.66（Phase 5a: Z80-Lens の Stage 4b のステップ 6 の差分のレビュー B.39 の、操作マニュアルの直し）　2026-12-22
+版 0.67（Phase 5a: サンプルアプリ 4 本の置き場所とビルド。AD-36）　2026-12-22
 
 ## 0. この文書について
 
@@ -89,6 +89,7 @@
 | `libc/` | 最小 libc | `crt0`・`lrx_syscall`・SDCC の補助関数（`libc/arch/z80/`）、システムコールの包み、`string.h`・`stdio.h`・`stdlib.h` の一部、エラーの文（`syscall.md` 7 章、SC-30） |
 | `commands/` | 外部コマンド | `ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` |
 | `apps/hello/` | `hello` | あいさつと引数の表示、アプリのひな形 |
+| `apps/led/`・`apps/guess/`・`apps/memo/`・`apps/primes/` | サンプルアプリ | 使って試し、ソースを読むための 4 本（要件 8.3。AD-36。`syscall.md` 8.1） |
 | `rootfs/` | 初期 FS のもと | `/home/readme.txt` など（`/bin` はビルドで入れる） |
 | `tools/` | 道具 | LRX の生成、FS イメージの生成、大きさの検査、マニフェストの生成 |
 | `tests/host/` | ホストの C テスト | 共通の部分をホストの C コンパイラでテストする |
@@ -109,7 +110,7 @@ lrexos/
 ├── kernel/  fs/  shell/ # 共通（C）
 ├── include/lrexos/      # 共通のヘッダ（カーネルと libc と道具の約束）
 ├── libc/                # 最小 libc（include/ に stdio.h など）
-├── commands/  apps/hello/
+├── commands/  apps/     # 外部コマンド、hello とサンプルアプリ（1 つのアプリに 1 つのフォルダー）
 ├── rootfs/              # 初期 FS のもと
 ├── tools/               # TypeScript（Node 24 でそのまま動かす。AD-11）
 ├── tests/host/  tests/z80/  tests/z80/apps/
@@ -658,7 +659,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make`（`all`） | `kernel`・`apps`・`rootfs`（`dist` は含めない。AD-35） |
 | `make kernel` | `build/lrexos.ihx`・`.noi`・`.map`、`build/size.txt` |
 | `make libc` | `build/libc/lrexos.lib`（libc のライブラリ。`abi-z80.md` AB-08）。作ったときの入力の一覧を `build/inputs/` に書く（AD-29） |
-| `make apps` | `build/bin/*.lrx`（外部コマンド 11 本。`hello` を含む。Phase 3 は `hello`・`ls`・`cat`） |
+| `make apps` | `build/bin/*.lrx`（外部コマンド 11 本（`hello` を含む）と、サンプルアプリ 4 本（AD-36）。Phase 3 は `hello`・`ls`・`cat`） |
 | `make test-apps` | `build/test-apps/*.lrx`（`tests/z80/apps/` の確認用のアプリ。`all` には含めない。`npm test` の前に作る） |
 | `make rootfs` | `build/rootfs.json`（初期 FS。`rootfs/` ＋ `make apps` の `.lrx`。AD-30） |
 | `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・`LICENSE`・マニフェスト。AD-35。Phase 5a Step 3 から）。コミットしてから、単独で動かす（ほかの目標と一緒に動かさない）。SDCC 4.6.0 と Node を、`PATH` から探す |
@@ -760,6 +761,17 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - 書き出しは、`hostfs-protocol.md` 9.2 の正規の形とする（HP-10。Z80-Lens が読み込んで書き出すと、同じバイト列になることを、テストで確かめる）。
   - `make rootfs` は、`make apps` の後に、時刻に頼らず毎回作り直す（`rootfs/` の中のファイルを消したことは、make の時刻の比べ方では分からない。出力は中身だけで決まる）。`all` に含める。`build/bin/` のディレクトリを読まずに `.lrx` の一覧を渡すのは、`APP_C` から外したアプリの古い `.lrx` を入れないためである。
   - 理由: git は空のディレクトリを持てないので、要件が決めた骨組みは道具が作る。`rootfs/` には、中身のあるファイル（Phase 3 は `home/readme.txt`）だけを置く。
+
+- **AD-36** サンプルアプリ（要件 8.3。`led`・`guess`・`memo`・`primes`）は、次のとおり置き、作る（Phase 5a。2026-12-22）。動きは `syscall.md` 8.1（SC-34〜SC-38）。
+  - ソースは `apps/<名前>/<名前>.c` の 1 つずつ（`hello` と同じ形。AD-29 の「1 つのアプリは 1 つの C のファイル」のまま）。`commands/` は、外部コマンドだけの場所として残す。
+  - Makefile の `APP_C` の既定を、`apps/hello/hello.c` の 1 つから、`apps/*/*.c` のすべてに変える（`$(sort $(wildcard apps/*/*.c)) $(sort $(wildcard commands/*.c))`）。新しいアプリは、フォルダーを 1 つ足すだけで、`make apps`・`make rootfs`・`make check` の検査に入る。ほかの規則は変えない。
+  - 初期 FS: AD-30 の道のまま、`/bin` に 4 つ増える（11 → 15）。`rootfs/home/readme.txt` に、3 行目として `Try the samples: led, guess, memo, primes` を足す（3 行・16 語・94 バイトになる）。`help` は変えない（要件 CMD-07）。
+  - **OS のイメージは変えない。** 実装の後に、`build/lrexos.ihx` が、Z80-Lens に取り込み済みのもの（`os/lrexos/lrexos.ihx`）とバイトで同じであることを確かめる（試作では同じだった）。違ったら、Z80-Lens の受け入れをやり直すことになるので、原因を調べて止まる。
+  - 操作マニュアル（`manual.md`）: 3 章に「サンプルアプリ」の節を足し、1 章の初期 FS の表と、`readme.txt` を使う例の出力を直す。`memo` と `primes` の例は `console` の枠（テストが打つ）、`led` と `guess` は、Ctrl-C と続けての答えが要るので、枠のテストの作り（AD-34）で打てなければ `text` の枠にして、`samples.test.ts` で確かめる。
+  - 紹介記事（`qiita-lrexos-spec.md`）と README（日・英）も、`/bin` の中身と `readme.txt` の写しを合わせる。
+  - テストは `tests/z80/samples.test.ts` に置く（`syscall.md` 10 章の、サンプルの 5 行）。初期 FS の一覧を確かめる `rootfs.test.ts` と、`readme.txt` の写しを使うテストの期待を直す。
+  - Z80-Lens への取り込み: LrexOS の側をコミットしてから `make dist` で配布物を作り、取り込みの道具で `os/lrexos/` を置き換える（AD-35 の道のまま）。変わるのは、初期 FS（`rootfs.json`）と、マニフェストの、その大きさ・ハッシュ・コミットだけの見込み。VERSION は 0.5.0 のまま（まだ公開していない版の中身を足すだけなので）。
+  - 理由: 外部コマンド（要件が 11 本に決めたもの）と、試すためのアプリを、置き場所で分ける。ビルドと FS の道は今のものをそのまま使い、増える仕組みを作らない。
 
 ## 6. テスト
 
@@ -994,7 +1006,7 @@ lrexos                                         Z80-Lens
 | 2 | Z80-Lens: Stage 4 の要件を追記 → 方式 B（Z-02）→ `HostFsService` と `src/hostfs/`（Z-04）→ HostFS のデバイス（Z-03）→ `'lrexos'` モード（Z-01）。lrexos: `z80-lens.ref` を更新 → `bios_fs_*` と転送 → `fs/path.c` → FD の表と `/dev` の表 → `cd`・`pwd` | Z80-Lens: HostFS の単体・プロトコル・R1〜R12・回帰。lrexos: 境界の長さの転送、ファイルとディレクトリの操作、パス |
 | 3 | `include/lrexos` の約束 → RST 08h の入口と振り分け → LRX と `lrx-builder` → ローダー → `crt0` と libc → `hello`・`ls`・`cat` → `fs-image`（`/bin` を入れた初期 FS） | ABI、システムコール、ポインタの検査、不正な LRX の拒否、資源の解放 |
 | 4 | リダイレクト → パイプ（AD-23、AD-24）→ `/dev` のデバイス → `ls -1`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` → エラーの統一 → 操作マニュアル | 要件 TST-02 の 2・3・4・7・9・11 |
-| 5a | `make check` に AB-09 の検査（Step 1）→ Z80-Lens の Stage 4b の要件と設計（Step 2）→ `make dist` とマニフェスト（AD-35）・VERSION 0.5.0・FS イメージの検査の一致のテスト（Step 3）→ Z80-Lens（別のブランチ）: 取り込み（Z-05）・結合テスト → `Workbench`・解説の層（Z-07）・履歴の容量（Z-10）→ モードと画面（Z-06）→ ファイルの画面 → 仕上げとブラウザーでの確認 → 受け入れ → 公開（LrexOS を公開、main に入れて v2.0.0）→ 公開サイトでの確かめ（ここで Phase 5a を閉じる）。Z80-Lens の側の細部と順は、Z80-Lens の設計書 S4b-10 | 要件 TST-02 の 5・8・10、画面、FS イメージの検査の一致 |
+| 5a | `make check` に AB-09 の検査（Step 1）→ Z80-Lens の Stage 4b の要件と設計（Step 2）→ `make dist` とマニフェスト（AD-35）・VERSION 0.5.0・FS イメージの検査の一致のテスト（Step 3）→ Z80-Lens（別のブランチ）: 取り込み（Z-05）・結合テスト → `Workbench`・解説の層（Z-07）・履歴の容量（Z-10）→ モードと画面（Z-06）→ ファイルの画面 → 仕上げとブラウザーでの確認 → 受け入れ → サンプルアプリ 4 本（AD-36）と、取り込み直し・変わった所の確かめ直し → 公開（LrexOS を公開、main に入れて v2.0.0）→ 公開サイトでの確かめ（ここで Phase 5a を閉じる）。Z80-Lens の側の細部と順は、Z80-Lens の設計書 S4b-10 | 要件 TST-02 の 5・8・10、画面、FS イメージの検査の一致 |
 | 6 | 変異テスト、性能の測定、異常系、Codex 最終レビュー、README・開発ガイド、リリース | 要件 TST-02 のすべて |
 
 - **AD-34** 操作マニュアル（Phase 4。計画 Phase 4 の「操作マニュアル」）は、`docs/manual.md` に日本語で書く。正本ではない（設計書と食い違ったら、マニュアルを直す）。
@@ -1087,6 +1099,8 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-32 | `/dev/led`・`/dev/dip` の状態は、FD の項目の中に 2 バイトで持つ（項目は 5 バイト） | FD の項目を移すリダイレクトとパイプで、状態も一緒に移る。移す道を変えずに済み、別の FD の状態を使う誤りが起きない |
 | AD-33 | 利用者に出すエラーの文は 6 つの形（`lrex:` で始まるシェル自身の 3 つと、`<名前>: <エラーの文>` の 3 つの出所）だけで、FD 2 に 1 行で出す。表の行ごとに Z80 でテストする（FD 2 をファイルに替える場合も） | 出所ごとに文の作り方がそろう。新しいコマンドも同じ形にそろう |
 | AD-34 | 操作マニュアルは `docs/manual.md` に日本語で書く。`console` の枠の例は、テストが初期 FS の OS に打って確かめる | 手で写した例の誤りを見つけ、OS の動きが変わったときに古さに気づける |
+| AD-35 | 配布物（`build/dist/`）は、`make dist` が、コミットした中身（HEAD のツリー）だけから一時のディレクトリで作り、マニフェストを付ける。`all` には含めない | マニフェストのコミットから、同じ成果物を作り直せる。作業の途中でも `make` が通る |
+| AD-36 | サンプルアプリは `apps/<名前>/<名前>.c` に置き、`APP_C` の既定を `apps/*/*.c` と `commands/*.c` にして、今のビルドと初期 FS の道で `/bin` に入れる。`readme.txt` に名前を 1 行足す。OS のイメージは変えない | 外部コマンドと置き場所で分かれる。増える仕組みが無い。`help` に出ないので、初めに読むファイルで知らせる |
 
 ## 付録 A. Phase 0 の技術検証の記録
 
@@ -2573,3 +2587,4 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.64 | 2026-12-21 | Phase 5a（Z80-Lens の Stage 4b のステップ 6）: 操作マニュアルに、Z80-Lens の画面での使い方（8 章）を足した（`manual.md` 0.6）。AD-34 の中身と、画面の章の書き方（枠を置かない。画面の動きの正本は Z80-Lens の文書）を直した |
 | 0.65 | 2026-12-22 | Z80-Lens の Stage 4b のステップ 6 のレビュー（付録 B.38。Critical 0・Major 5・Minor 7、すべて採用。全体の表は Z80-Lens の設計書 S4b-34）のうち、操作マニュアルに関わる 3 件を記録した（`manual.md` 0.7） |
 | 0.66 | 2026-12-22 | Z80-Lens の Stage 4b のステップ 6 の差分のレビュー（付録 B.39。Critical 0・Major 3・Minor 6、すべて採用。全体の表は Z80-Lens の設計書 S4b-35）のうち、操作マニュアルに関わる 2 件を記録した（`manual.md` 0.8） |
+| 0.67 | 2026-12-22 | 要件 0.22 の 8.3 節（サンプルアプリ 4 本）に合わせ、AD-36（置き場所・ビルド・初期 FS・取り込み直し）を足した。1.3 のモジュールの表、1.4 の配置、5.1 の目標の表、10 章の Phase 5a の順を直した。13 章の一覧に、抜けていた AD-35 の行を足した。動きは `syscall.md` 0.25 の 8.1 節 |

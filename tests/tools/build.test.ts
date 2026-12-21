@@ -1,6 +1,6 @@
-// Makefile の決まりのテスト（docs/architecture.md の 5.1、AD-01、AD-22。docs/abi-z80.md の 8.2）。
-// 要件 BLD-02（成果物）、BLD-03（失敗したリンクが成果物を残さない）、BLD-04（警告）、BLD-05（大きさの検査）、
-// BSP-01・BSP-05（共通の部分）。
+// Makefile の決まりのテスト（docs/architecture.md の 5.1、AD-01、AD-22。docs/abi-z80.md の 8.2・8.4）。
+// 要件 BLD-01（SDCC 4.6.0 が誤ったコードを出す for の形。AB-09）、BLD-02（成果物）、BLD-03（失敗したリンクが成果物を
+// 残さない）、BLD-04（警告）、BLD-05（大きさの検査）、BSP-01・BSP-05（共通の部分）。
 //
 // 本物の Makefile を、実行のたびに新しく作る置き場所（build/test-build-*/）で動かす。SDCC 4.6.0 が要る。
 // 本物の obj/・build/ の成果物は作り直さない。1 つのテストは、前のテストの成果物に頼らない。
@@ -803,14 +803,52 @@ describe('初期 FS（docs/architecture.md の AD-30。要件 FS-08、CMD-04）'
   });
 });
 
+describe('SDCC 4.6.0 が誤ったコードを出す for の形の検査（docs/abi-z80.md の 8.4 の AB-09。要件 BLD-01）', () => {
+  /** wc の幅をそろえるループに置いていた形（7 桁の数で、アプリのスタックを壊した）。 */
+  const PADDING = 'void pad(char *next, int size) {\n  int pad;\n  for (pad = size; pad < 7; pad++) *next++ = 0x20;\n}\n';
+
+  it('今のソースは、検査に通る', () => {
+    const run = make(['check-loops']);
+    expect(run.status, run.output).toBe(0);
+    expect(run.output).toContain('check-loops: OK');
+  });
+
+  it.each([
+    ['OS', 'OS_DIRS'],
+    ['libc・アプリ・確認用のアプリ', 'APP_DIRS'],
+  ])('%s のソースにその形があると失敗する', (name, variable) => {
+    const directory = sources(`loop-${variable}`, { 'ok.c': 'int y;\n', 'bad.c': PADDING });
+    const run = make(['check-loops', `${variable}=${directory}`]);
+    expect(run.status, name).not.toBe(0);
+    expect(run.output).toContain('bad.c:3: for loop that SDCC 4.6.0 may compile without its first test: pad');
+    expect(run.output).not.toContain('check-loops: OK');
+  });
+
+  it('検査するディレクトリが無いと、合格にしない', () => {
+    const run = make(['check-loops', `APP_DIRS=${work}/no-such-directory`]);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain('not a directory');
+    expect(run.output).not.toContain('check-loops: OK');
+  });
+
+  it('make check は、この検査が失敗すると失敗する', () => {
+    const at = place('check-loops');
+    const run = make([...at.dirs, `OS_DIRS=${sources('loop-check', { 'bad.c': PADDING })}`, 'check']);
+    expect(run.status).not.toBe(0);
+    expect(run.output).not.toContain('check-loops: OK');
+    expect(run.output.trimEnd().endsWith('check: OK')).toBe(false);
+  });
+});
+
 describe('make check の全体', () => {
-  it('大きさ・共通の部分・警告の検査を行い、OK で終わる（専用の置き場所で）', () => {
+  it('大きさ・共通の部分・警告・for の形の検査を行い、OK で終わる（専用の置き場所で）', () => {
     const at = place('check');
     const run = make([...at.dirs, 'check']);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toContain('result: OK');
     expect(run.output).toContain('check-common: OK');
     expect(run.output).toContain('check-warnings: OK');
+    expect(run.output).toContain('check-loops: OK');
     expect(run.output.trimEnd().endsWith('check: OK')).toBe(true);
     expect(products(at.out)).toEqual(ALL_PRODUCTS);
   });

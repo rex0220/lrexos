@@ -1,11 +1,12 @@
-// tools/check-source.ts のテスト（docs/architecture.md の 1.2、5.1、AD-01。docs/abi-z80.md の 8.2）。
-// 要件 BSP-01・BSP-05（共通の部分は、SDCC の拡張と、認めていないヘッダを使わない）、BLD-04（警告を消す指定を持たない）。
+// tools/check-source.ts のテスト（docs/architecture.md の 1.2、5.1、AD-01。docs/abi-z80.md の 8.2・8.4）。
+// 要件 BSP-01・BSP-05（共通の部分は、SDCC の拡張と、認めていないヘッダを使わない）、BLD-04（警告を消す指定を持たない）、
+// BLD-01（SDCC 4.6.0 が誤ったコードを出す for の形を書かない。docs/abi-z80.md の AB-09）。
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { checkCommonText, checkDirectories, checkPragmaText, logicalLines, scanSource } from '../../tools/check-source.ts';
+import { checkCommonText, checkDirectories, checkLoopText, checkPragmaText, logicalLines, scanSource } from '../../tools/check-source.ts';
 
 /** 「\\」と空白で終わる行の、違反の文。 */
 const SPACED = 'backslash followed by white space at the end of a line (SDCC joins the next line; remove the white space)';
@@ -13,6 +14,14 @@ const SPACED = 'backslash followed by white space at the end of a line (SDCC joi
 /** 「"名前"」の include は、kernel.h だけがある、という場所での検査。 */
 const common = (source: string) => checkCommonText(source, (name) => name === 'kernel.h').map((finding) => `${finding.line}: ${finding.message}`);
 const pragma = (source: string) => checkPragmaText(source).map((finding) => `${finding.line}: ${finding.message}`);
+const loop = (source: string) => checkLoopText(source).map((finding) => `${finding.line}: ${finding.message}`);
+
+/** AB-09 の形の、違反の文。 */
+const AB09 = (name: string) =>
+  `for loop that SDCC 4.6.0 may compile without its first test: ${name} does not start from a number constant and is not used in the body (write it as a while loop) (AB-09)`;
+const UNREADABLE = 'for statement that the check cannot read (AB-09)';
+/** 関数の中に置いた 1 つの文（for は 2 行目）。 */
+const inBody = (statement: string) => `void f(char *next, int size, int width, int ok) {\n  ${statement}\n}\n`;
 
 describe('論理行（行の継続・注釈・文字列）', () => {
   it('行の継続をつなぎ、始まりの行の番号を持つ', () => {
@@ -405,6 +414,86 @@ describe('OS のソース: #pragma と _Pragma（要件 BLD-04）', () => {
   });
 });
 
+describe('SDCC 4.6.0 が誤ったコードを出す for の形（docs/abi-z80.md の 8.4 の AB-09。要件 BLD-01）', () => {
+  it('実測した形（定数でない値から始め、定数と < で比べ、本体で使わない）を見つける', () => {
+    expect(loop(inBody("for (pad = size; pad < 7; pad++) *next++ = ' ';"))).toEqual([`2: ${AB09('pad')}`]);
+  });
+
+  it.each([
+    ['<=', 'for (n = size; n <= 7; n++) { *next++ = 0; }'],
+    ['++v', 'for (n = size; n < 7; ++n) *next++ = 0;'],
+    ['v += 1', 'for (n = size; n < 7; n += 1) *next++ = 0;'],
+    ['v = v + 1', 'for (n = size; n < 7; n = n + 1) *next++ = 0;'],
+    ['式 > v', 'for (n = size; 7 > n; n++) *next++ = 0;'],
+    ['式 >= v', 'for (n = size; 7 >= n; n++) *next++ = 0;'],
+    ['かっこで囲んだ節', 'for ((n = size); ((n < 7)); (n++)) *next++ = 0;'],
+    ['宣言で始める', 'for (unsigned char n = size; n < 7; n++) *next++ = 0;'],
+    ['1 つ目の節が空', 'for (; n < 7; n++) *next++ = 0;'],
+    ['マクロの定数から始める（定数かどうかは、マクロまで読まない）', 'for (n = START; n < 7; n++) *next++ = 0;'],
+    ['sizeof から始める', 'for (n = sizeof x; n < 7; n++) *next++ = 0;'],
+    ['比べる相手が変数（実測では判定が残るが、広く拾う）', 'for (n = size; n < width; n++) *next++ = 0;'],
+    ['&& でつないだ一部', 'for (n = size; ok && n < 7; n++) *next++ = 0;'],
+    ['本体が空', 'for (n = size; n < 7; n++);'],
+    ['本体では構造体の項目の名前だけ', 'for (n = size; n < 7; n++) { s.n = 0; p->n = 0; }'],
+    ['2 文字の代替の表記のかっこ', 'for (n = size; n < 7; n++) <% *next++ = 0; %>'],
+  ])('%s も見つける', (_name, statement) => {
+    expect(loop(inBody(statement))).toEqual([`2: ${AB09('n')}`]);
+  });
+
+  it('本体が { で始まらないときは、最初の ; までを本体と読む（短く読むので、else の中の名前は数えない）', () => {
+    expect(loop(inBody('for (n = size; n < 7; n++) if (ok) *next++ = 0; else next[n] = 1;'))).toEqual([`2: ${AB09('n')}`]);
+    expect(loop(inBody('for (n = size; n < 7; n++) if (ok) next[n] = 0; else *next++ = 1;'))).toEqual([]);
+  });
+
+  it('3 つ目の節で増やす変数を、それぞれ見る', () => {
+    expect(loop(inBody('for (i = size, j = width; j < 7; i++, j++) next[i] = 0;'))).toEqual([`2: ${AB09('j')}`]);
+    expect(loop(inBody('for (i = size, j = 0; j < 7; i++, j++) *next++ = 0;'))).toEqual([]);
+  });
+
+  it('行をまたいだ for と、入れ子の for は、for の語の行で報告する', () => {
+    const source = 'void f(int size) {\n  int a, b;\n  for (a = 0; a < 3; a++) {\n    for (b = size;\n         b < 7;\n         b++) {\n      g(a);\n    }\n  }\n}\n';
+    expect(loop(source)).toEqual([`4: ${AB09('b')}`]);
+  });
+
+  it.each([
+    ['本体で使う', 'for (n = size; n < 7; n++) next[n] = 0;'],
+    ['0 から始める', 'for (n = 0; n < 7; n++) *next++ = 0;'],
+    ['16 進・8 進・後ろの u から始める', 'for (n = 0x10u; n < 0x20; n++) *next++ = 0; for (m = 07; m < 9; m++) *next++ = 0;'],
+    ['負の数とかっこの数から始める', 'for (n = -1; n < 7; n++) *next++ = 0; for (m = (3); m < 9; m++) *next++ = 0;'],
+    ['かっこで囲んだ 1 つ目の節で、0 から始める', 'for ((n = 0); n < 7; n++) *next++ = 0;'],
+    ['2 文字の代替の表記のかっこの本体（最初の ; の後ろ）で使う', 'for (n = size; n < 7; n++) <% *next++ = 0; next[n] = 1; %>'],
+    ['文字の定数から始める', "for (n = 'a'; n <= 'z'; n++) *next++ = 0;"],
+    ['!= で比べる', 'for (n = size; n != 7; n++) *next++ = 0;'],
+    ['減らしながら > で比べる', 'for (n = size; n > 0; n--) *next++ = 0;'],
+    ['while の形', 'while (n < 7) { *next++ = 0; n++; }'],
+    ['止まらない for', 'for (;;) { if (ok) break; }'],
+    ['for を含む名前', 'format(size); fork(); before = 1;'],
+  ])('%s 形は通る', (_name, statement) => {
+    expect(loop(inBody(statement))).toEqual([]);
+  });
+
+  it('注釈と文字列・文字の定数の中の for は見ない', () => {
+    const source = '/* for (pad = size; pad < 7; pad++) *next++ = 0; */\n// for (pad = size; pad < 7; pad++) x();\nconst char *s = "for (pad = size; pad < 7; pad++) x();";\n';
+    expect(loop(source)).toEqual([]);
+  });
+
+  it('マクロの定義の中の for は、読めないので違反にする（行の継続をはさんでも）', () => {
+    expect(loop('#define FILL(n) for (i = n; i < 7; i++) x()\n#define LOOP \\\n  for (;;)\nint a;\n')).toEqual([
+      '1: for in a macro definition (the check cannot read it) (AB-09)',
+      '2: for in a macro definition (the check cannot read it) (AB-09)',
+    ]);
+    expect(loop('#if defined(FOR)\nint a;\n#endif\n')).toEqual([]);
+  });
+
+  it('読めない for（かっこが無い・閉じない、節が 3 つでない、本体が終わらない）は違反にする', () => {
+    expect(loop(inBody('for (n = size; n < 7) x();'))).toEqual([`2: ${UNREADABLE}`]);
+    expect(loop(inBody('for (n = size; n < 7; n++; m++) x();'))).toEqual([`2: ${UNREADABLE}`]);
+    expect(loop('int f(void) { for n; }\n')).toEqual([`1: ${UNREADABLE}`]);
+    expect(loop('void f(void) {\n  for (n = size; n < 7; n++\n')).toEqual([`2: ${UNREADABLE}`]);
+    expect(loop('void f(void) {\n  for (n = size; n < 7; n++) { x();\n')).toEqual([`2: ${UNREADABLE}`]);
+  });
+});
+
 describe('ディレクトリの検査と、コマンド（node tools/check-source.ts）', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   mkdirSync(`${root}build`, { recursive: true });
@@ -424,12 +513,12 @@ describe('ディレクトリの検査と、コマンド（node tools/check-sourc
     return directory;
   }
 
-  it('今の libc の C は、libc の検査に通り、共通の部分の検査には通らない（使い方の文に libc がある）', () => {
+  it('今の libc の C は、libc の検査に通り、共通の部分の検査には通らない（使い方の文に libc と loop がある）', () => {
     const ok = tool(['libc', 'libc/src', 'libc/include']);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toContain('check-source: libc: OK');
     expect(tool(['common', 'libc/src']).status).toBe(1);
-    expect(tool(['libcx', 'libc/src']).stderr).toContain('usage: node tools/check-source.ts common|libc|pragma <directory>...');
+    expect(tool(['libcx', 'libc/src']).stderr).toContain('usage: node tools/check-source.ts common|libc|pragma|loop <directory>...');
   });
 
   it('自分たちのヘッダは、include する側の場所からたどって、共通の部分の中にあれば通る', () => {
@@ -539,5 +628,19 @@ describe('ディレクトリの検査と、コマンド（node tools/check-sourc
   it('今の OS のソースは、2 つの検査に通る', () => {
     expect(checkDirectories('common', ['kernel', 'shell', 'include'].map((name) => `${root}${name}`)).violations).toEqual([]);
     expect(checkDirectories('pragma', ['arch', 'boards', 'kernel', 'shell', 'include'].map((name) => `${root}${name}`)).violations).toEqual([]);
+  });
+
+  it('今の OS・libc・アプリ・確認用のアプリのソースは、AB-09 の検査に通る（wc の注釈に書いた形は見ない）', () => {
+    const directories = ['arch', 'boards', 'kernel', 'fs', 'shell', 'include', 'libc', 'apps', 'commands', 'tests/z80/apps'];
+    const result = checkDirectories('loop', directories.map((name) => `${root}${name}`));
+    expect(result.violations).toEqual([]);
+    expect(result.files).toBeGreaterThan(60);
+  });
+
+  it('AB-09 の検査は、違反のファイルと行を報告し、1 で終わる', () => {
+    const bad = tool(['loop', tree('cli-loop', { 'ok.c': 'int x;\n', 'sub/bad.c': 'void f(char *p, int s) {\n  int i;\n  for (i = s; i < 7; i++) *p++ = 0;\n}\n' })]);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain(`sub/bad.c:3: ${AB09('i')}`);
+    expect(bad.stderr).toContain('check-source: loop: FAILED (1 in 2 files)');
   });
 });

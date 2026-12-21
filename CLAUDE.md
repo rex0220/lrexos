@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 4（v0.4.0）完了**（2026-12-21。タグ `v0.4.0`。Phase 3 は `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書き・エラーの表示の統一・操作マニュアル（`docs/manual.md`）がある。Z80-Lens の画面の統合は Phase 5a（v0.5.0）で、着手の時期はオーナーが決める。段階が進んだら、この行を直す。
+- **今の段階: Phase 5a（v0.5.0）の途中**（2026-12-21 に着手。Phase 4 はタグ `v0.4.0`、Phase 3 は `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）まで済み、Phase 5a で Stage 4b（取り込み・画面・解説。Z80-Lens v2.0.0）を行う。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書き・エラーの表示の統一・操作マニュアル（`docs/manual.md`）がある。Phase 5a は、①`make check` に AB-09 の形の検査（`check-loops`）を足す → ②Z80-Lens の Stage 4b の要件の細部と完了条件、設計とステップの計画（Codex の設計レビュー）→ ③以降は②で決める、の順で進める（①は、オーナーのレビュー待ち）。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -47,7 +47,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 
 - 共通の部分（`kernel/`・`fs/`・`shell/`・`include/`）は、`include/lrexos/bios.h` と自分たちのヘッダだけを使う。ポートの番号、SDCC の拡張（`__sfr`・`__at`・`__naked`・`__asm`）、CPU に固有の命令を持ち込まない。固定幅の整数型を使う。ホストの C コンパイラ（C99、警告は誤り）でも通ること。
 - SDCC 4.6.0、`--nostdlib`、`--Werror`。SDCC に付属するライブラリをリンクしない。補助関数は、SDCC のソース（GPL）を写さずに自前で書く。
-- SDCC 4.6.0 が誤ったコードを出す形（数えるだけの変数を、定数でない値から定数まで数える `for`。`docs/abi-z80.md` AB-09）を書かない。
+- SDCC 4.6.0 が誤ったコードを出す形（数えるだけの変数を、定数でない値から定数まで数える `for`。`docs/abi-z80.md` AB-09）を書かない。`make check`（`check-loops`）が、この形を広めに探す。
 - 認める警告は `docs/abi-z80.md` の 8.2 の表だけ。増やすときは、先に表に理由を書く。
 - 動的なメモリ確保を使わない。OS の大きさ（目標 16 KiB、上限 24 KiB）とスタックは、CI で検査する。上限を黙って上げない。
 - テストには、確かめる要件の ID を書く。境界の値と、複数の誤りに当たる場合を含める。
@@ -94,7 +94,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 |---|---|
 | `make` | OS とアプリと初期 FS をビルドする（`build/lrexos.ihx`・`.noi`・`.map`・`size.txt`、`build/bin/*.lrx`、`build/rootfs.json`）。SDCC 4.6.0（`sdar` を含む）と Node 24 が要る。配置と大きさが決まりに外れると失敗する |
 | `make test-apps` | 確認用のアプリ（`tests/z80/apps/`）を `build/test-apps/*.lrx` に作る。`all` には含めない |
-| `make check` | 大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する |
+| `make check` | 大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定、SDCC が誤ったコードを出す `for` の形（AB-09）を検査する |
 | `make test-host` | ホストの C のテスト（共通の部分と libc の C を、テスト用の BIOS と `lrx_syscall` で確かめる。SDCC は要らない） |
 | `npm install`（初めの 1 回） | テストの道具（Vitest・TypeScript）を入れる |
 | `npm test` | Z80 の実行テストと、道具・ビルドのテスト。先に `make all test-apps link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`）。スタックの実測を `build/stack.txt` に書く |

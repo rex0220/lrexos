@@ -26,7 +26,7 @@ English: [README.md](README.md)
 ```sh
 make             # OS のイメージ（build/lrexos.ihx・.noi・.map・size.txt）、コマンド（build/bin/*.lrx）、
                  # 初期 FS（build/rootfs.json）を作る
-make check       # 配置と大きさ、共通の部分と libc、警告の設定を検査する
+make check       # 配置と大きさ、共通の部分と libc、警告の設定、SDCC が誤ったコードを出すループの形を検査する
 make test-host   # 共通の部分と libc を、ホストの C コンパイラでテストする
 npm install      # 初めの 1 回: Vitest と TypeScript
 make all test-apps link   # npm test の前に: 確認用のプログラムと、Z80-Lens へのリンク（external/z80-lens）

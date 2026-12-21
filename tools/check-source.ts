@@ -5,6 +5,8 @@
 //   node tools/check-source.ts common <ディレクトリ>...   共通の部分: SDCC の拡張と、認めていない include
 //   node tools/check-source.ts libc <ディレクトリ>...     libc の C: common と同じ。libc の 4 つのヘッダも include してよい
 //   node tools/check-source.ts pragma <ディレクトリ>...   OS・libc・アプリのソース: #pragma と _Pragma
+//   node tools/check-source.ts loop <ディレクトリ>...     OS・libc・アプリのソース: SDCC 4.6.0 が誤ったコードを出す for の形
+//                                                        （docs/abi-z80.md の 8.4 の AB-09）
 //
 // 終了コード: 0 = 合格、1 = 違反がある、2 = 使い方かファイルの誤り（検査が動かなかった）。
 // Node 24 が、型を取り除いてそのまま動かす（docs/architecture.md の AD-11）。外部の部品は使わない。
@@ -382,6 +384,236 @@ export function checkPragmaText(source: string): Finding[] {
   return findings.sort((a, b) => a.line - b.line);
 }
 
+// ---- SDCC 4.6.0 が誤ったコードを出す for の形（docs/abi-z80.md の 8.4 の AB-09）----
+
+/** 字句。text は、注釈と、文字列・文字の定数の中身を除いた文から切り出したもの（定数は "" と '' になる）。 */
+interface Token {
+  readonly text: string;
+  readonly line: number;
+}
+
+/** 2 文字以上の記号（長いものから試す）。2 文字の代替の表記は、元の記号に読み替える。 */
+const PUNCTUATORS: readonly string[] = [
+  '%:%:', '>>=', '<<=', '...',
+  '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&', '||',
+  '*=', '/=', '%=', '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>', '%:',
+];
+const DIGRAPHS: Readonly<Record<string, string>> = { '<:': '[', ':>': ']', '<%': '{', '%>': '}', '%:': '#', '%:%:': '##' };
+const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*/y;
+/** 前処理の数（pp-number）。指数の符号も、数の一部として読む。 */
+const PP_NUMBER = /\.?[0-9](?:[eEpP][+-]|[A-Za-z0-9_.])*/y;
+/** 数の定数（10 進・8 進・16 進と、後ろの u・l）。 */
+const INTEGER_CONSTANT = /^(?:0[xX][0-9A-Fa-f]+|[0-9]+)[uUlL]*$/;
+
+/** 論理行の bare を、字句に分ける。 */
+function tokenize(text: string, line: number, into: Token[]): void {
+  let at = 0;
+  while (at < text.length) {
+    const c = text[at] ?? '';
+    if (/[\s\0]/.test(c)) {
+      at++;
+      continue;
+    }
+    IDENTIFIER.lastIndex = at;
+    PP_NUMBER.lastIndex = at;
+    const word = IDENTIFIER.exec(text) ?? PP_NUMBER.exec(text);
+    if (word !== null) {
+      into.push({ text: word[0], line });
+      at += word[0].length;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const end = text.indexOf(c, at + 1); // bare では、定数の中身は無い（閉じていなければ、行の終わりまで）
+      const close = end < 0 ? text.length : end + 1;
+      into.push({ text: text.slice(at, close), line });
+      at = close;
+      continue;
+    }
+    const mark = PUNCTUATORS.find((candidate) => text.startsWith(candidate, at)) ?? c;
+    into.push({ text: DIGRAPHS[mark] ?? mark, line });
+    at += mark.length;
+  }
+}
+
+const OPENERS: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
+
+/** tokens[from] の開きかっこに対応する、閉じかっこの位置。閉じなければ undefined。 */
+function closing(tokens: readonly Token[], from: number): number | undefined {
+  const stack: string[] = [];
+  for (let at = from; at < tokens.length; at++) {
+    const text = tokens[at]?.text ?? '';
+    const close = OPENERS[text];
+    if (close !== undefined) {
+      stack.push(close);
+    } else if (text === ')' || text === ']' || text === '}') {
+      if (stack.pop() !== text) {
+        return undefined;
+      }
+      if (stack.length === 0) {
+        return at;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** かっこの外（深さ 0）にある separator で分ける。 */
+function splitTop(tokens: readonly string[], separator: string): string[][] {
+  const parts: string[][] = [[]];
+  let depth = 0;
+  for (const text of tokens) {
+    if (OPENERS[text] !== undefined) {
+      depth++;
+    } else if (text === ')' || text === ']' || text === '}') {
+      depth--;
+    } else if (depth === 0 && text === separator) {
+      parts.push([]);
+      continue;
+    }
+    parts[parts.length - 1]?.push(text);
+  }
+  return parts;
+}
+
+/** 全体を囲むかっこを、外から取る。 */
+function stripParens(tokens: readonly string[]): readonly string[] {
+  let inner = tokens;
+  while (inner[0] === '(' && inner[inner.length - 1] === ')') {
+    const asTokens = inner.map((text) => ({ text, line: 0 }));
+    if (closing(asTokens, 0) !== inner.length - 1) {
+      break;
+    }
+    inner = inner.slice(1, -1);
+  }
+  return inner;
+}
+
+function isIdentifier(text: string | undefined): text is string {
+  return text !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text);
+}
+
+/** 3 つ目の節で増やす変数（v++・++v・v += 式・v = v + 式）。 */
+function incremented(clause: readonly string[]): string[] {
+  const names: string[] = [];
+  for (const raw of splitTop(clause, ',')) {
+    const part = stripParens(raw);
+    const [first, second, third, fourth] = part;
+    if (part.length === 2 && isIdentifier(first) && second === '++') {
+      names.push(first);
+    } else if (part.length === 2 && first === '++' && isIdentifier(second)) {
+      names.push(second);
+    } else if (part.length >= 3 && isIdentifier(first) && second === '+=') {
+      names.push(first);
+    } else if (part.length >= 5 && isIdentifier(first) && second === '=' && third === first && fourth === '+') {
+      names.push(first);
+    }
+  }
+  return names;
+}
+
+/** 2 つ目の節に、name の「<」「<=」の比べ（name < 式・式 > name など）があるか。&& でつないだ一部でもよい。 */
+function comparesBelow(clause: readonly string[], name: string): boolean {
+  return splitTop(clause, '&&').some((raw) => {
+    const part = stripParens(raw);
+    const last = part.length - 1;
+    return (
+      (part.length >= 3 && part[0] === name && (part[1] === '<' || part[1] === '<=')) ||
+      (part.length >= 3 && part[last] === name && (part[last - 1] === '>' || part[last - 1] === '>='))
+    );
+  });
+}
+
+/** 1 つ目の節が、name に数の定数か文字の定数を入れるか（式・マクロ・空の節は、入れないと読む）。 */
+function startsFromConstant(clause: readonly string[], name: string): boolean {
+  for (const raw of splitTop(clause, ',')) {
+    const part = stripParens(raw);
+    for (let at = 0; at + 1 < part.length; at++) {
+      if (part[at] !== name || part[at + 1] !== '=' || part[at - 1] === '.' || part[at - 1] === '->') {
+        continue;
+      }
+      let value = stripParens(part.slice(at + 2));
+      if (value[0] === '-' || value[0] === '+') {
+        value = stripParens(value.slice(1));
+      }
+      const [only] = value;
+      return value.length === 1 && only !== undefined && (INTEGER_CONSTANT.test(only) || /^'.*'$/.test(only));
+    }
+  }
+  return false;
+}
+
+/** 本体（字句の並び）に、name を、構造体の項目でない名前として使っているか。 */
+function usesName(body: readonly Token[], name: string): boolean {
+  return body.some((token, at) => token.text === name && body[at - 1]?.text !== '.' && body[at - 1]?.text !== '->');
+}
+
+/** for の本体の字句。{ で始まれば対応する } まで、ほかは最初の ;（かっこの外）まで。読めなければ undefined。 */
+function loopBody(tokens: readonly Token[], from: number): readonly Token[] | undefined {
+  if (tokens[from]?.text === '{') {
+    const end = closing(tokens, from);
+    return end === undefined ? undefined : tokens.slice(from + 1, end);
+  }
+  let depth = 0;
+  for (let at = from; at < tokens.length; at++) {
+    const text = tokens[at]?.text ?? '';
+    if (OPENERS[text] !== undefined) {
+      depth++;
+    } else if (text === ')' || text === ']' || text === '}') {
+      depth--;
+      if (depth < 0) {
+        return undefined;
+      }
+    } else if (depth === 0 && text === ';') {
+      return tokens.slice(from, at);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * OS・libc・アプリの 1 つのファイルに、SDCC 4.6.0 が最初の判定を落としたコードを出す for の形が無いことを検査する
+ * （docs/abi-z80.md の 8.4 の AB-09）。実測した形より広く拾う: 3 つ目の節で増やす変数が、2 つ目の節で「<」「<=」と
+ * 比べられ、1 つ目の節で数か文字の定数から始まらず、本体で使われなければ、違反にする。
+ * マクロの定義の中の for と、読めない for は、調べられないので違反にする。
+ */
+export function checkLoopText(source: string): Finding[] {
+  const findings: Finding[] = [];
+  const tokens: Token[] = [];
+  for (const line of scanSource(source).lines) {
+    const found = directive(line);
+    if (found === undefined) {
+      tokenize(line.bare, line.line, tokens);
+    } else if (found.name === 'define' && identifiers(line.bare).includes('for')) {
+      findings.push({ line: line.line, message: 'for in a macro definition (the check cannot read it) (AB-09)' });
+    }
+  }
+  tokens.forEach((token, at) => {
+    if (token.text !== 'for') {
+      return;
+    }
+    const unreadable = { line: token.line, message: 'for statement that the check cannot read (AB-09)' };
+    const end = tokens[at + 1]?.text === '(' ? closing(tokens, at + 1) : undefined;
+    const clauses = end === undefined ? [] : splitTop(tokens.slice(at + 2, end).map((item) => item.text), ';');
+    const body = end === undefined ? undefined : loopBody(tokens, end + 1);
+    const [init, condition, step] = clauses;
+    if (clauses.length !== 3 || init === undefined || condition === undefined || step === undefined || body === undefined) {
+      findings.push(unreadable);
+      return;
+    }
+    for (const name of new Set(incremented(step))) {
+      if (comparesBelow(condition, name) && !startsFromConstant(init, name) && !usesName(body, name)) {
+        findings.push({
+          line: token.line,
+          message:
+            `for loop that SDCC 4.6.0 may compile without its first test: ${name} does not start from a number constant ` +
+            'and is not used in the body (write it as a while loop) (AB-09)',
+        });
+      }
+    }
+  });
+  return findings.sort((a, b) => a.line - b.line);
+}
+
 /** ディレクトリの下の C のソース（.c と .h）を、名前の順に集める。 */
 function collectSources(directory: string, into: string[]): void {
   for (const name of readdirSync(directory).sort()) {
@@ -409,7 +641,7 @@ export interface SourceResult {
 }
 
 /** ディレクトリの下の C のソースを検査する。ディレクトリが無いか、読めなければ、例外を投げる。 */
-export function checkDirectories(mode: 'common' | 'libc' | 'pragma', directories: readonly string[]): SourceResult {
+export function checkDirectories(mode: 'common' | 'libc' | 'pragma' | 'loop', directories: readonly string[]): SourceResult {
   const files: string[] = [];
   for (const directory of directories) {
     if (!existsSync(directory) || !statSync(directory).isDirectory()) {
@@ -426,7 +658,9 @@ export function checkDirectories(mode: 'common' | 'libc' | 'pragma', directories
     const findings =
       mode === 'pragma'
         ? checkPragmaText(source)
-        : checkCommonText(source, (name) => {
+        : mode === 'loop'
+          ? checkLoopText(source)
+          : checkCommonText(source, (name) => {
             // include する側のファイルの場所からたどった先に、ファイルがあり、共通の部分の中にあること
             // コンパイラと同じに、include する側の場所に名前をそのまま続けて、OS にたどらせる。
             // path.resolve は使わない（途中がシンボリックリンクのとき、「..」を字の上で消すと、別の場所になる）。
@@ -449,8 +683,8 @@ export function checkDirectories(mode: 'common' | 'libc' | 'pragma', directories
 
 function main(argv: readonly string[]): number {
   const [mode, ...directories] = argv;
-  if ((mode !== 'common' && mode !== 'libc' && mode !== 'pragma') || directories.length === 0) {
-    process.stderr.write('usage: node tools/check-source.ts common|libc|pragma <directory>...\n');
+  if ((mode !== 'common' && mode !== 'libc' && mode !== 'pragma' && mode !== 'loop') || directories.length === 0) {
+    process.stderr.write('usage: node tools/check-source.ts common|libc|pragma|loop <directory>...\n');
     return 2;
   }
   let result: SourceResult;

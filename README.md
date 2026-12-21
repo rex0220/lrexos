@@ -25,7 +25,8 @@ and a checkout of [Z80-Lens](https://github.com/rex0220/z80-lens) next to this r
 ```sh
 make             # build the OS image (build/lrexos.ihx, .noi, .map, size.txt), the commands (build/bin/*.lrx)
                  # and the initial file system (build/rootfs.json)
-make check       # check the layout and size, the portable part and libc, and the warning settings
+make check       # check the layout and size, the portable part and libc, the warning settings,
+                 # and loops that SDCC 4.6.0 compiles wrongly
 make test-host   # test the portable part and libc with the host C compiler
 npm install      # once: Vitest and TypeScript
 make all test-apps link   # before npm test: the test programs and the link to Z80-Lens (external/z80-lens)

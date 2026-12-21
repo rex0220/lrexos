@@ -34,7 +34,7 @@ VERSION := $(shell cat VERSION)
 # 版の行の例: 「SDCC : mcs51/z80/... TD- 4.6.0 #16555 (Linux)」。前後が空白の x.y.z を取り出す。
 # sed の式に「#」を書かない（GNU make の版によって、関数の中の「#」の扱いが違うため）。
 SDCC_REQUIRED := 4.6.0
-NO_SDCC_GOALS := clean link test-host check-common check-warnings
+NO_SDCC_GOALS := clean link test-host check-common check-warnings check-loops
 ifneq ($(filter-out $(NO_SDCC_GOALS),$(or $(MAKECMDGOALS),all)),)
 SDCC_VERSION := $(shell $(SDCC) --version 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) .*/\1/p' | head -1)
 ifneq ($(SDCC_VERSION),$(SDCC_REQUIRED))
@@ -73,7 +73,7 @@ OS_C_OBJS   := $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
 KERNEL_OBJS := $(OS_ASM_OBJS) $(OS_C_OBJS)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings test-host link clean FORCE
+.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings check-loops test-host link clean FORCE
 
 all: kernel apps rootfs
 
@@ -259,7 +259,7 @@ rootfs: $(APP_LRX) tools/fs-image.ts
 	$(NODE) tools/fs-image.ts $(BUILD)/rootfs.json $(ROOTFS_DIR) $(APP_LRX)
 
 # ---- 検査（要件 BLD-04、BLD-05、BSP-05）----
-check: check-size check-common check-warnings
+check: check-size check-common check-warnings check-loops
 	@echo "check: OK"
 
 # check-size は、今 build/ にある 3 つを、時刻に頼らずに、必ず検査し直す（make が「新しい」と見ない
@@ -302,6 +302,13 @@ check-warnings:
 	  echo "check: warning 85 を消すファイル（$(EXAMPLE_C)）が、計画 16.3 の例（$(TEST_APP_DIR)/example.c）ではありません（docs/abi-z80.md の 8.2）" >&2; exit 1;; esac
 	@$(NODE) tools/check-source.ts pragma $(OS_DIRS) $(APP_DIRS)
 	@echo "check-warnings: OK"
+
+# SDCC 4.6.0 が最初の判定を落としたコードを出す for の形（docs/abi-z80.md の 8.4 の AB-09）を、OS・libc・アプリ・
+# 確認用のアプリの C に書かない。ホストの C コンパイラは正しいコードを出すので、ホストのテストでは見つからない。
+# 見つける形は、実測した形より広く取る（拾ったものは while の形に直す）。
+check-loops:
+	@$(NODE) tools/check-source.ts loop $(OS_DIRS) $(APP_DIRS)
+	@echo "check-loops: OK"
 
 # ---- ホストの C のテスト（docs/architecture.md の 6.1。要件 BSP-05、TST-01）----
 HOST_CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude

@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.56（Phase 4 Step 5: エラーの統一・操作マニュアル・測定）　2026-12-21
+版 0.57（Phase 5a Step 1: SDCC が誤ったコードを出す形の検査）　2026-12-21
 
 ## 0. この文書について
 
@@ -98,7 +98,7 @@
 - **AD-15** カーネルとシェルの内部の宣言は、内部のヘッダ（`kernel/kernel.h`・`shell/shell.h`）に置き、相対パスで include する（例: `#include "../kernel/kernel.h"`）。
   - `include/lrexos/` には、libc・アプリ・道具・BIOS と共有する約束だけを置く。内部の関数（`tty_*`・`k_*`）を、アプリから見える場所に出さない。
   - include のパスは `-Iinclude` のままで足りる（AD-01 を変えない）。
-  - 文字列の長さや数の表示のように、複数のモジュールが使う小さな関数は `kernel/klib.c` に集める。乗除算の補助関数を呼ばない書き方にする（10 進は引き算で作る。`abi-z80.md` AB-06）。SDCC 4.6.0 が誤ったコードを出すループの形（`abi-z80.md` AB-09）を書かない。
+  - 文字列の長さや数の表示のように、複数のモジュールが使う小さな関数は `kernel/klib.c` に集める。乗除算の補助関数を呼ばない書き方にする（10 進は引き算で作る。`abi-z80.md` AB-06）。SDCC 4.6.0 が誤ったコードを出すループの形（`abi-z80.md` AB-09）を書かない（`make check` の `check-loops` が探す）。
 
 ### 1.4 リポジトリの配置
 
@@ -663,7 +663,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `make rootfs` | `build/rootfs.json`（初期 FS。`rootfs/` ＋ `make apps` の `.lrx`。AD-30） |
 | `make dist` | `build/dist/`（OS のイメージ・記号の一覧・初期 FS・マニフェスト） |
 | `make test-host` | `tests/host/` をホストの C コンパイラで組み立てて実行。テストごとに、組み立てたときの入力の一覧を `build/inputs/host/` に書く（AD-29） |
-| `make check` | 大きさの検査（`check-size`。2.3）、共通の部分と libc の C の検査（`check-common`。AD-01・`syscall.md` SC-30）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）。3 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
+| `make check` | 大きさの検査（`check-size`。2.3）、共通の部分と libc の C の検査（`check-common`。AD-01・`syscall.md` SC-30）、警告の設定の検査（`check-warnings`。`abi-z80.md` 8.2）、SDCC 4.6.0 が誤ったコードを出す `for` の形の検査（`check-loops`。`abi-z80.md` 8.4 の AB-09）。4 つは、別々にも動かせる。どれも Node が要る。`check-size` は、時刻に頼らず、必ず検査し直す（AD-22） |
 | `make link` | `external/z80-lens`（Z80-Lens の作業コピーへのリンク。AD-17） |
 | `make clean` | `obj/`・`build/` と、作ったヘッダ（`include/lrexos/version.h`）を消す |
 
@@ -681,9 +681,10 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - 理由: 1 回のリンクが 3 つのファイルを作る。3 つを、`.ihx` を目標にした規則の「ついで」に置くと、`.map` や `.noi` が欠けても、変わっても、make が気づかず、検査をせずに成功で終わる。リンク・写し・検査を別々の規則にすると、時刻の細かさが 1 秒の make（手元の 3.81）では、同じ秒のうちに作り直したものを検査し直さないことがある（実測。ビルドのテストで起きた）。1 つの規則にまとめれば、リンクしたものは必ず検査される。`make -j` でも、リンクは 1 回だけ動く（GNU Make 4.3 からの、まとめた目標 `&:` には頼らない）。検査は、`check-size` が作り直しの後にもう一度行うので、1 回の `make check` で 2 回動くことがある。
   - 道具（`check-size.ts`）や `VERSION` だけが変わったときも、リンクからやり直す（リンクは 1 秒かからない）。
   - リンクの入力の一覧（OS のオブジェクトのパス。並びを含む）を、検査が通ったときに `build/inputs/lrexos.list` に書く。Makefile を読むときに今の一覧と比べ、違えば（無ければ）リンクからやり直す（`KERNEL_C` などのソースの一覧を変えたとき。時刻では分からない。比べ方は AD-29 と同じ。Phase 3 の 6 回目の再レビューの直しで、全部の成果物にそろえた）。
-- SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。SDCC を使わない目標（`test-host`・`link`・`clean`・`check-common`・`check-warnings`）では確かめない。
+- SDCC の版を `sdcc --version` で確かめ、4.6.0 でなければ止める（要件 BLD-01）。SDCC を使わない目標（`test-host`・`link`・`clean`・`check-common`・`check-warnings`・`check-loops`）では確かめない。
 - `check-warnings` は、OS の `CFLAGS` に `--Werror` があること、OS のビルドの指定に `--disable-warning` が無いこと（この 2 つは Makefile が見る）、OS の C のソースに `#pragma` の指令と `_Pragma` が無いこと（`tools/check-source.ts` が見る。読み方は 1.2 と同じ）を確かめる。
   - あわせて、OS の C のソースの include（`#include`・`#include_next`・`#import`）の名前が、`<….h>` か `"….h"` の形であることを確かめる。ほかの名前のファイル（`"table.inc"` など）や、マクロで書いた名前は、失敗にする。検査が調べるのは `.c` と `.h` だけで、ほかのファイルに `#pragma` を置いて取り込む形を、見つけられないためである。どのヘッダを使ってよいかは、ここでは見ない（共通の部分は `check-common` が見る）。
+- `check-loops` は、OS・libc・アプリ・確認用のアプリの C のソース（`check-warnings` の `#pragma` の検査と同じディレクトリ）に、SDCC 4.6.0 が最初の判定を落としたコードを出す `for` の形（`abi-z80.md` AB-09）が無いことを確かめる（`tools/check-source.ts` の `loop`。読み方は 1.2 と同じ）。見つける形は、実測した形より広く取り、`abi-z80.md` 8.4 で決める。ホストの C コンパイラは正しいコードを出すので、ホストのテストでは見つからないためである（Phase 5a Step 1。オーナーの判断）。
 - 途中の成果物（`.rel`・`.lst`・`.sym`・`.asm` と、OS のリンカーの出力）は `obj/` に、使う成果物は `build/` に置く（libc とアプリの C のオブジェクトは、用途ごとに `obj/lib/`・`obj/app/`・`obj/test-app/` に置く。アプリのリンカーの出力は、ライブラリと組なので `build/link/` に置く。AD-29）。2 つの置き場所は、`make OBJ=… BUILD=…` で変えられる（ビルドのテストが、本物の成果物を壊さずに、失敗するビルドを起こすのに使う）。
 - 各 Phase の Makefile は、その Phase までに実装した目標だけを持つ（Phase 1: `all`・`kernel`・`test-host`・`check`・`link`・`clean`。Phase 3 Step 3: `libc`・`apps`・`test-apps` を足す。Step 4: `rootfs` を足す）。
 - **AD-29** アプリ（外部コマンドと確認用のアプリ）のビルドは、次のとおりとする。
@@ -723,7 +724,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 | `lrx-builder.ts` | SDCC の `.ihx`・`.noi` → `.lrx`（イメージの連続・領域の重なり・範囲・入口とその位置・スタックの下限を検査） |
 | `fs-image.ts` | `rootfs/` と、`make apps` の `.lrx` → `rootfs.json`（パスの順・base64・要件 FS-02 と FS-05 の検査。AD-30） |
 | `check-size.ts` | `.map`（と突き合わせの `.noi`）・`.ihx` → 配置と大きさの検査（2.3） |
-| `check-source.ts` | C のソースのディレクトリ → 共通の部分の検査（`common`。1.2）、`#pragma` の検査（`pragma`。5.1） |
+| `check-source.ts` | C のソースのディレクトリ → 共通の部分の検査（`common`。1.2）、`#pragma` の検査（`pragma`。5.1）、SDCC が誤ったコードを出す `for` の形の検査（`loop`。5.1、`abi-z80.md` AB-09） |
 | `manifest.ts` | `build/dist/` → `manifest.json`（版・コミットの SHA・各ファイルの SHA-256・SDCC の版） |
 
 - FS イメージの検査の規則は、Z80-Lens の Import の検査（`src/hostfs/image.ts`）と同じでなければならない。Phase 5a で、両方に同じ正しい例と誤りの例を通すテストを置く。
@@ -745,7 +746,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
 |---|---|---|
 | ホストの C | `tests/host/` | パスの正規化・行の解析（パイプの行の誤りと順。AD-24）・FD の表・デバイスの値の解釈・LRX の検査・エラーの文。BIOS はテスト用の実装（文字列のコンソール、メモリ上の小さな FS）に差し替える |
 | Z80 の実行 | `tests/z80/` | Z80-Lens の core で OS を起動し、UART で打って出力を確かめる。ABI・システムコール・コマンド・リダイレクト・パイプ（要件 TST-02 の 11 と AD-23 のテスト。HostFS が正常に答える場合に、行の終わりに一時ファイルと保留の出力が残らないこと。名前の選び方と消す時は HostFS の状態で確かめる。段のアプリから一時ファイルを守ること）・資源の解放・スタックの使用量 |
-| 道具 | `tests/tools/` | LRX と FS イメージの生成、大きさの検査。Makefile の決まり（失敗したリンクが成果物を残さない、`make check` の 3 つの検査が違反を見つける、警告の出るソースでビルドが失敗する） |
+| 道具 | `tests/tools/` | LRX と FS イメージの生成、大きさの検査。Makefile の決まり（失敗したリンクが成果物を残さない、`make check` の 4 つの検査が違反を見つける、警告の出るソースでビルドが失敗する） |
 
 - Z80 の実行テストの土台は、試作の `Machine`（付録 A.5）を発展させた `LrexMachine` とする。
   - 入力待ちは、入力を読む BIOS の関数（`bios_console_rx_ready`。番地は `.noi` から取る）の入口にブレークポイントを置き、受信 FIFO が空で、Break も立っていなければ「待っている」と判断する（1 区切りの単位ではなく、命令の単位で止まる）。
@@ -2441,3 +2442,4 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.54 | 2026-12-21 | Phase 4 のコードの再レビュー（付録 B.31。Critical 1・Major 1・Minor 1、すべて採用）を反映した: AD-34 のテストの読み方（CommonMark の囲みの枠、HTML のコメントは注だけ）、AD-33 のテストの名前の部分（段のコマンドの名前だけ）。操作マニュアルの例の直しは `manual.md` 0.3 |
 | 0.55 | 2026-12-21 | Phase 4 のコードの再レビュー（2 回目。付録 B.32。Critical 1・Major 2・Minor 2、すべて採用）を反映した: AD-34 のテストの読み方を、マニュアルの書き方を限る形にした（枠は ```` ```console ````・```` ```text ```` だけ、`<!--` と `<` で始まる行は注だけ。Markdown の部品は使わない）。AD-33 のテストの名前は、表の行ごとに書く。操作マニュアルの例の直しは `manual.md` 0.4 |
 | 0.56 | 2026-12-21 | Phase 4 のコードの再レビュー（3 回目。付録 B.33。Major 1・Minor 1、すべて採用）を反映した: AD-34 のテストは、行を CommonMark と同じく LF・CRLF・CR で分ける |
+| 0.57 | 2026-12-21 | Phase 5a Step 1: `make check` に `check-loops`（SDCC 4.6.0 が誤ったコードを出す `for` の形を、`tools/check-source.ts` の `loop` で探す。`abi-z80.md` AB-09）を足した（5.1、5.2、6.1。オーナーの判断） |

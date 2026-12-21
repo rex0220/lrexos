@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 5a（v0.5.0）の途中**（2026-12-21 に着手。Phase 4 はタグ `v0.4.0`、Phase 3 は `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）まで済み、Phase 5a で Stage 4b（取り込み・画面・解説。Z80-Lens v2.0.0）を行う。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書き・エラーの表示の統一・操作マニュアル（`docs/manual.md`）がある。Phase 5a は、①`make check` に AB-09 の形の検査（`check-loops`）を足す（済み）→ ②Z80-Lens の Stage 4b の要件（Z80-Lens の `b4da769`）と設計（Z80-Lens の設計書の Stage 4b の節。Codex の設計レビュー（付録 B.34。Z80-Lens の S4b-13）を反映し、オーナーが合意した。REL-07 と 20 章は要件 0.21 で直した。Codex の再レビューの待ち）→ ③`make dist` とマニフェスト（AD-35）・VERSION を 0.5.0 に・FS イメージの検査の一致のテスト → ④Z80-Lens のブランチ `stage-4b` で、取り込み・`Workbench`・画面・ファイルの画面・仕上げ（Z80-Lens の設計書 S4b-10）→ ⑤公開（時期はオーナーが決める）、の順で進める。段階が進んだら、この行を直す。
+- **今の段階: Phase 5a（v0.5.0）の途中**（2026-12-21 に着手。Phase 4 はタグ `v0.4.0`、Phase 3 は `v0.3.0`、Phase 2 は `v0.2.0`、Phase 1 は `v0.1.0`）。Z80-Lens の側は Stage 4a（`f9db07f`。履歴の分岐の禁止、`src/hostfs/`、HostFS のデバイス、lrexos モード）まで済み、Phase 5a で Stage 4b（取り込み・画面・解説。Z80-Lens v2.0.0）を行う。lrexos には、起動・BIOS のコンソール・tty・起動の表示・シェル（行の解析、`help`・`cd`・`pwd`・`echo`・`reboot`。出力は FD 1・2。リダイレクトとパイプ）・`bios_fs_*` と転送・パスの解決・FD の表と `/dev` の表・ファイルの API（`k_*`）と、システムコールの入口・LRX と `lrx-builder`・ローダーとコマンドの探し方（`/bin`）・crt0 と libc と補助関数・外部コマンドの `hello`・`ls`（`-1`）・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`・libc の数の関数・初期 FS・`/dev/led` と `/dev/dip` の読み書き・エラーの表示の統一・操作マニュアル（`docs/manual.md`）がある。Phase 5a は、①`make check` に AB-09 の形の検査（`check-loops`）を足す（済み）→ ②Z80-Lens の Stage 4b の要件（Z80-Lens の `b4da769`）と設計（Z80-Lens の設計書の Stage 4b の節。Codex の設計レビュー（付録 B.34。Z80-Lens の S4b-13）を反映し、オーナーが合意した。REL-07 と 20 章は要件 0.21 で直した。Codex の再レビュー（付録 B.35。Z80-Lens の S4b-14）を反映した。直した所の差分のレビューの待ち）→ ③`make dist` とマニフェスト（AD-35）・VERSION を 0.5.0 に・FS イメージの検査の一致のテスト → ④Z80-Lens のブランチ `stage-4b` で、取り込み・`Workbench`・画面・ファイルの画面・仕上げ（Z80-Lens の設計書 S4b-10）→ ⑤公開（時期はオーナーが決める）、の順で進める。段階が進んだら、この行を直す。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -56,7 +56,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 ### Z80-Lens
 
 - Z80-Lens は別のリポジトリで、公開サイトに直結している。**Phase 0 と Phase 1 では変更しない。** Phase 2 から、Stage 4 として変更する（`docs/architecture.md` の 7 章）。
-- Phase 5a が終わるまで、Z80-Lens の利用者に見える動きを変えない。Standard・CP/M モードの動きは、どの Phase でも変えない。
+- Z80-Lens の Stage 4b の受け入れ（公開の前に確かめる完了条件）が済むまで、LrexOS のための変更で、Z80-Lens の利用者に見える動きを変えない（要件 REL-07）。Standard・CP/M モードの動きは、どの Phase でも変えない。
 - lrexos のテストが使う Z80-Lens の版は、`z80-lens.ref` のコミットの SHA で固定する。
 
 ### 言語

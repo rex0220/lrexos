@@ -1,13 +1,13 @@
 # LrexOS アプリの作り方
 
-版 0.1（Phase 6 Step 4）　2026-12-22
+版 0.2（Phase 6 Step 5。Codex の最終レビューの反映）　2026-12-22
 
 ## 0. この文書について
 
 - LrexOS の上で動くアプリを、C で書いて動かすまでの案内です。C を少し書ける人を読み手にしています。Z80 の知識は要りません。
 - 動きの正本は設計書です。関数とシステムコールは [syscall.md](syscall.md)、番地と呼び出しの約束は [abi-z80.md](abi-z80.md)、実行形式は [executable-format.md](executable-format.md) が決めます。食い違ったら、この文書を直します（[architecture.md](architecture.md) の `AD-41`）。
 - コマンドの使い方は [manual.md](manual.md)、OS の中を読む・変えるときは [os-guide.md](os-guide.md) を見てください。
-- 2 章と 3 章のソースと `console` の枠は、テスト（[tests/z80/guide.test.ts](../tests/z80/guide.test.ts)）が、この文書から取り出して、作って動かし、出力が同じことを確かめています。
+- 2 章と 3 章のソースと `console` の枠は、テスト（[tests/z80/guide.test.ts](../tests/z80/guide.test.ts)）が、この文書から取り出して、作って動かし、出力が同じことを確かめています。`console` の枠は、どれも、初期 FS の `/bin` に `upper` と `total` を足して起動した直後から始まります。続けて打つと、前の例で作ったファイルの分だけ、出力が変わることがあります。
 
 ## 1. 用意するもの
 
@@ -75,11 +75,14 @@ int main(int argc, char **argv)
     if (result >= 0) {
         result = upper(fd);
     }
+    if (result == 0) {
+        result = close(STDOUT_FD); /* 最後に書いた分の失敗は、閉じて初めて分かることがある */
+    }
     if (result < 0) {
         lrx_perror("upper", result);
         return EXIT_FAILURE;
     }
-    return EXIT_SUCCESS; /* 開いたファイルは、OS が閉じる */
+    return EXIT_SUCCESS; /* 読んだファイルは、OS が閉じる */
 }
 ```
 
@@ -92,7 +95,7 @@ make
 `apps/` の下のアプリは、`make` が自分で見つけます。Makefile は直しません。うまくいくと、終わりのほうに次の行が出ます。
 
 ```text
-build/bin/upper.lrx: load 0x0100 entry 0x0100 image 998 B bss 512 B stack 1024 B
+build/bin/upper.lrx: load 0x0100 entry 0x0100 image 1061 B bss 512 B stack 1024 B
 ```
 
 | できるもの | 中身 |
@@ -109,14 +112,18 @@ build/bin/upper.lrx: load 0x0100 entry 0x0100 image 998 B bss 512 B stack 1024 B
 
 | やり方 | 手順 |
 |---|---|
-| **アプリだけを置く** | 1. LrexOS モードで **Run** を押し、プロンプトが出たら **Pause** を押す<br>2. **ファイル** のパネルで `bin/` を開き、**ファイルを置く…** で `build/bin/upper.lrx` を選ぶ<br>3. **Run** を押し、ターミナルで `upper.lrx` と打つ |
-| **初期 FS ごと入れ替える** | 1. **Pause** を押し（止まっていれば要りません）、**Import…** で `build/rootfs.json` を選ぶ<br>2. **Run** を押し、ターミナルで `upper` と打つ。ページの中の、ほかのファイルは無くなります |
+| **アプリだけを置く** | 1. LrexOS モードで **Run** を押し、プロンプトが出たら **Pause** を押す<br>2. **ファイル** のパネルで `bin/` を開き、**ファイルを置く…** で `build/bin/upper.lrx` を選ぶ<br>3. **Run** を押し、ターミナルで `echo hello \| upper.lrx` と打つ |
+| **初期 FS ごと入れ替える** | 1. **Pause** を押し（止まっていれば要りません）、**Import…** で `build/rootfs.json` を選ぶ<br>2. **Run** を押し、ターミナルで `echo hello \| upper` と打つ。ページの中の、ほかのファイルは無くなります |
 
+- どちらも、`HELLO` と出れば成功です。
+- `upper` だけを打つと、キーボードからの入力を待ちます。1 行打つたびに、大文字にして出します。終わるには、行の先頭で Ctrl-D を押します。
 - コマンドの名前は、`/bin` の中のファイルの名前そのものです。`upper` と打ちたいときは、置く前に、ファイルの名前を `upper` に変えます。
 - `/bin` のほかに置いたときは、`/home/upper.lrx` のように、`/` を含むパスで打ちます。
 - 置いたファイルは、**ページの中だけ** にあります。残し方は 5.4 を見てください。
 
 ### 2.4 試す
+
+`upper.lrx` のまま置いたときは、`upper` を `upper.lrx` と読み替えてください。
 
 ```console
 lrex:/$ echo hello | upper
@@ -145,7 +152,7 @@ upper: No such file or directory
 | 誤り | 関数は、負の数（エラー番号の符号を変えたもの）を返します。`errno` はありません。`if (result < 0)` で見分けます |
 | エラーの文 | `lrx_perror("名前", result)` で、`名前: 文` を標準エラー（FD 2）に出します |
 | 出力 | `lrx_write_all` を使うと、短い書き込みの続きを書き、失敗の種類も分かります。`puts`・`putchar` は手軽ですが、失敗の種類が分かりません |
-| 後始末 | 開いたままのファイルは、アプリが終わると OS が閉じます |
+| 後始末 | 開いたままのファイルは、アプリが終わると OS が閉じます。ただし、そのときの失敗は分かりません。書いたファイルは、自分で `close` して結果を確かめます。標準出力（FD 1）も、改行で終わらないものを書くことがあるなら、最後に `close` します（`upper` の形。改行の無い最後の行を `/dev/led` に書いたときの誤りは、`close` が返します） |
 
 迷ったら、[apps/hello/hello.c](../apps/hello/hello.c) を写して始めてください（アプリのひな形を兼ねています）。
 
@@ -261,7 +268,7 @@ total: Not a directory
 
 ```text
 0x0100  コード・定数・変数の初期値（イメージ）
-        初期値の無い変数（BSS。OS が 0 で埋める）
+        変数（BSS。OS が 0 で埋め、初期値のあるものは、始まる前にイメージから写す）
         （使わない）
         スタック（0x9F00 から下へ伸びる。1,024 バイト）
 0x9F00  引数（256 バイト）
@@ -361,3 +368,4 @@ Z80-Lens では、アプリの 1 命令ずつの動きを見られます。
 | 版 | 日付 | 内容 |
 |---|---|---|
 | 0.1 | 2026-12-22 | 初版（Phase 6 Step 4。`architecture.md` の AD-41） |
+| 0.2 | 2026-12-22 | Codex の最終レビュー（`architecture.md` 付録 B.41 の 6D）を反映した。`upper` が標準出力を閉じて失敗を確かめる形（2.1・3.1）、初めに打つ行と、入力待ちの終わり方（2.3・2.4）、メモリの図の変数（5.1） |

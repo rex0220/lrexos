@@ -5,6 +5,8 @@
  *
  *   lrex:/$ cat /home/readme.txt
  *   Welcome to LrexOS.
+ *   Type "help" to see the commands.
+ *   Try the samples: led, guess, memo, primes
  *
  * - 入力は 1 つずつ、開く → 終わりまで写す → 閉じる、の順で処理する（同時に開く入力は 1 つだけ）。
  *   標準入力（FD 0）は閉じない。

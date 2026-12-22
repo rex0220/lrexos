@@ -3,7 +3,7 @@
 // OS の配置と大きさの検査（docs/architecture.md の 2.3。要件 MEM-01、MEM-02、BLD-05、MSR-01）。
 //
 // リンカーのマップ（.map）から各領域の始まりと大きさを読み、記号の一覧（.noi）と突き合わせ、
-// OS のイメージ（Intel HEX）の記録の番地と重なりと合わせて検査する。結果を、報告の文にまとめる。
+// OS のイメージ（Intel HEX）の記録の番地・重なり・欠けと合わせて検査する。結果を、報告の文にまとめる。
 //
 //   node tools/check-size.ts <lrexos.map> <lrexos.noi> <lrexos.ihx> <size.txt> [版]
 //
@@ -244,6 +244,7 @@ export function checkSize(input: SizeInput): SizeResult {
 
   // ---- 領域ごとの検査 ----
   const placed: Area[] = [];
+  let header = 0;
   let code = 0;
   let data = 0;
   for (const area of areas.values()) {
@@ -264,7 +265,9 @@ export function checkSize(input: SizeInput): SizeResult {
           `data: area ${area.name} (${hex(area.start)}-${hex(end)}) is outside ${hex(LAYOUT.dataStart)}-${hex(LAYOUT.dataEnd)}`,
         );
       }
-    } else if (!HEADER_AREA.test(area.name) && area.size !== 0) {
+    } else if (HEADER_AREA.test(area.name)) {
+      header += area.size;
+    } else if (area.size !== 0) {
       errors.push(`area: unexpected area ${area.name} (${hex(area.start)}, ${area.size} B)`);
     }
   }
@@ -313,6 +316,30 @@ export function checkSize(input: SizeInput): SizeResult {
     }
     if (reach === undefined || record.address + record.length > reach.address + reach.length) {
       reach = record;
+    }
+  }
+
+  // ---- イメージの欠け: マップにあるコードと定数が、すべて記録にあること ----
+  if (records.length > 0) {
+    // 0 ページの領域は、マップでは番地が分からないので、大きさの合計で比べる
+    if (page0Bytes !== header) {
+      errors.push(`image: page 0 has ${page0Bytes} B, but the _HEADER areas have ${header} B`);
+    }
+    for (const area of occupied) {
+      const end = area.start + area.size;
+      if (!CODE_AREAS.includes(area.name) || !within(area.start, end, LAYOUT.codeStart, LAYOUT.codeEnd)) {
+        continue; // 変数には記録が無い。区間の外の領域は、上で誤りにした
+      }
+      let next = area.start; // ここまでは、記録がある
+      for (const { address, length } of ordered) {
+        if (address > next && next < end) {
+          errors.push(`image: no record for ${hex(next)}-${hex(Math.min(address, end))} (${area.name})`);
+        }
+        next = Math.max(next, address + length);
+      }
+      if (next < end) {
+        errors.push(`image: no record for ${hex(next)}-${hex(end)} (${area.name})`);
+      }
     }
   }
 

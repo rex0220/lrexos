@@ -54,12 +54,13 @@ function fileText(machine: LrexMachine, path: string): string | undefined {
   return new TextDecoder().decode(readFile(fs, path));
 }
 
-/** 終わった後に、FD（3 から）と HostFS のハンドルが残っていない（要件 EXE-06）。/dev/led はハンドルを持たないので、FD も見る。 */
+/** 終わった後に、FD 3〜7 と HostFS のハンドルが残っていない（要件 EXE-06）。/dev/led はハンドルを持たないので、FD も見る。 */
 function expectNothingOpen(machine: LrexMachine): void {
   expect(machine.fs?.handles()).toEqual([]);
   const k = new Kernel(machine);
-  const fds = [3, 4].map(() => k.open('/dev/null', O.READ));
-  expect(fds).toEqual([3, 4]);
+  const all = [3, 4, 5, 6, 7];
+  const fds = all.map(() => k.open('/dev/null', O.READ));
+  expect(fds).toEqual(all);
   for (const fd of fds) {
     expect(k.close(fd)).toBe(0);
   }
@@ -461,6 +462,11 @@ describe('memo（SC-37。要件 8.3）', () => {
       output: `first\nmemo: I/O error\n${PROMPT}`,
       status: 1,
     });
+    // 2 回目の close は、標準出力（メモは、もう出ている）
+    expect(runWithStatus(machine, 'memo', failAt(machine, memo, '_close', 2, EIO).hooks)).toEqual({
+      output: `first\nmemo: I/O error\n${PROMPT}`,
+      status: 1,
+    });
     expect(runWithStatus(machine, 'memo x', failAt(machine, memo, '_close', 1, EIO).hooks)).toEqual(failed);
     expectNothingOpen(machine);
   });
@@ -582,6 +588,12 @@ describe('4 本に共通（SC-34。要件 CMD-05〜CMD-07、ERR-03）', () => {
     // メモがあるときも同じ（1 行目が数なら、そこまで LED に出る）
     expect(machine.fs?.writeFile(MEMO, bytes('5\nbuy milk\n')).ok).toBe(true);
     expect(runWithStatus(machine, 'memo > /dev/led')).toEqual({ output: `memo: Invalid argument\n${PROMPT}`, status: 1 });
+    // LF で終わらない最後の行の誤りは、閉じて初めて分かる（SC-37。Codex 6E-M01）。正しい数なら、LED に出る
+    for (const [text, output, status] of [['300', 'memo: Invalid argument\n', 1], ['5\n42', '', 0]] as const) {
+      expect(machine.fs?.writeFile(MEMO, bytes(text)).ok).toBe(true);
+      expect(runWithStatus(machine, 'memo > /dev/led'), text).toEqual({ output: `${output}${PROMPT}`, status });
+    }
+    expect(machine.board.leds.value).toBe(42);
     // 100 までは全部、LED に出せる。257 で失敗し、その前の 251 が残る
     expect(runWithStatus(machine, 'primes > /dev/led')).toEqual({ output: PROMPT, status: 0 });
     expect(machine.board.leds.value).toBe(97);

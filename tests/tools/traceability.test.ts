@@ -48,9 +48,21 @@ function rowsOf(markdown: string): Row[] {
   });
 }
 
-/** テストの名前が、ファイルにあるか。TypeScript では、describe・it の名前（' で始まる文字列）の始まり。C では、どこか。 */
+/**
+ * その名前のテストが、ファイルにあって、動くか（注釈の中の名前は数えない。Codex 6C-m02）。
+ * TypeScript では、describe・it（と、その each）の名前の始まり。C では、TEST(名前) と RUN(名前) の両方。
+ */
 function hasName(source: string, file: string, name: string): boolean {
-  return source.includes(file.endsWith('.c') ? name : `'${name}`);
+  const lines = source.split('\n').filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line));
+  if (file.endsWith('.c')) {
+    return lines.includes(`TEST(${name})`) && lines.some((line) => line.trim() === `RUN(${name});`);
+  }
+  // describe('…・it('…・it.each(表)('…。表が何行にもわたるときは、「])('…」か「)('…」の行
+  const before = /(?:^|\s)(?:describe|it)(?:\.each\(.*\))?\($|^\s*\]?\)\($/;
+  return lines.some((line) => {
+    const at = line.indexOf(`'${name}`);
+    return at >= 0 && before.test(line.slice(0, at));
+  });
 }
 
 describe('TST-02 の対応表（docs/architecture.md の付録 D。要件 TST-02）', () => {
@@ -71,6 +83,38 @@ describe('TST-02 の対応表（docs/architecture.md の付録 D。要件 TST-02
         expect(hasName(source, file, name), `${file} に「${name}」で始まるテストがありません`).toBe(true);
       }
     }
+  });
+});
+
+describe('テストの名前の見つけ方（Codex 6C-m02）', () => {
+  it.each([
+    ["describe('x の動き', () => {", true],
+    ["  it('x の動き', () => {", true],
+    ["  it.each([1, 2])('x の動き %i', (n) => {", true],
+    ["  it.each(of(OS, 'c'))('x の動き', (n) => {", true],
+    ["  ])('x の動き: %s', (n) => {", true],
+    ["  )('x の動き', (n) => {", true],
+    ["  // it('x の動き', () => {", false],
+    [" * it('x の動き', () => {", false],
+    ["/* it('x の動き', () => {", false],
+    ["  it.skip('x の動き', () => {", false],
+    ["  submit('x の動き');", false],
+    ["  expect(run('x の動き')).toBe(0);", false],
+    ["    'x の動き',", false],
+    ["  it('y と x の動き', () => {", false],
+  ])('TypeScript: %s → %s', (line, found) => {
+    expect(hasName(`import a from 'b';\n${line}\n`, 'a.test.ts', 'x の動き')).toBe(found);
+  });
+
+  it.each([
+    ['TEST と RUN がある', 'TEST(some_case)\n{\n}\n    RUN(some_case);\n', true],
+    ['RUN が無い', 'TEST(some_case)\n{\n}\n', false],
+    ['RUN が注釈の中', 'TEST(some_case)\n{\n}\n    // RUN(some_case);\n', false],
+    ['TEST が無い', '    RUN(some_case);\n', false],
+    ['名前の一部だけが同じ', 'TEST(some_case_2)\n{\n}\n    RUN(some_case_2);\n', false],
+    ['注釈だけ', '/* some_case */\n', false],
+  ])('C: %s', (_label, source, found) => {
+    expect(hasName(source, 'a.c', 'some_case')).toBe(found);
   });
 });
 

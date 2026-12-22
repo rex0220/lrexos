@@ -1,6 +1,6 @@
 # LrexOS の読み方と変え方
 
-版 0.1（Phase 6 Step 4）　2026-12-22
+版 0.2（Phase 6 Step 5。Codex の最終レビューの反映）　2026-12-22
 
 ## 0. この文書について
 
@@ -56,7 +56,7 @@ LrexOS は、64 KiB のメモリだけで動く、1 度に 1 つのアプリを�
 | 順 | 場所 | すること |
 |---:|---|---|
 | 11 | [commands/cat.c](../commands/cat.c) の `main` | `open`・`read`・`lrx_write_all` を呼ぶ |
-| 12 | [libc/src/read.c](../libc/src/read.c) の `read` | 番号と引数を 7 バイトの並びにして、`RST 08h` を実行する |
+| 12 | [libc/src/read.c](../libc/src/read.c) の `read`、[libc/arch/z80/syscall.s](../libc/arch/z80/syscall.s) の `_lrx_syscall` | 番号と引数を 7 バイトの並びにして渡し、`RST 08h` を実行する |
 | 13 | [arch/z80/syscall.s](../arch/z80/syscall.s) の `syscall_entry` | OS のスタックに切り替える |
 | 14 | [kernel/syscall.c](../kernel/syscall.c) の `syscall_dispatch` | Ctrl-C を見て、番地を検査し、番号で振り分ける |
 | 15 | [kernel/fd.c](../kernel/fd.c) の `k_open`・`k_read`・`k_write` | FD の表を見て、ファイル・デバイス・画面へ振り分ける |
@@ -188,13 +188,15 @@ npm test        # Z80 で動かして試す（初めの 1 回は、先に npm in
 
 `npm test` には、Z80-Lens の作業コピーが要ります。用意は [README.ja.md](../README.ja.md) の「ビルドとテスト」にあります。
 
-この変更では、`make test-host` と `npm test` のいくつかが失敗します。`help` の出力を、決まった文と比べているからです。動きを変えたら、テストも合わせて直します。
+この変更では、`make test-host` と `npm test` のいくつかが失敗します。`help` の出力を、決まった文と比べているからです。動きを変えたら、テストと、その例も合わせて直します。
 
 | 直すところ | 中身 |
 |---|---|
 | [tests/host/test_shell.c](../tests/host/test_shell.c) | `help` の文 |
 | [tests/z80/shell.test.ts](../tests/z80/shell.test.ts) | `help` の文 |
 | [manual.md](manual.md) | 3 章の `help` の例（テストが、同じ行を打って比べます） |
+
+3 つを直しても、[tests/z80/guide.test.ts](../tests/z80/guide.test.ts) の「OS のガイド」だけは失敗します。このテストは、5.1 の `diff` を今のソースに当てて確かめるので、もう `ver` のあるソースには当てられないためです。練習なら、そのままで構いません（変更を戻せば通ります）。`ver` を残すなら、5.1 と 5.2 の例を、別の変更に書き換えます。
 
 ### 5.3 ブラウザーで動かす
 
@@ -309,3 +311,4 @@ AI の道具で作業するときの決まりは、[CLAUDE.md](../CLAUDE.md) に
 | 版 | 日付 | 内容 |
 |---|---|---|
 | 0.1 | 2026-12-22 | 初版（Phase 6 Step 4。`architecture.md` の AD-41） |
+| 0.2 | 2026-12-22 | Codex の最終レビュー（`architecture.md` 付録 B.41 の 6D）を反映した。`RST 08h` を実行する所（2.3 の 12）、`ver` を足した後に失敗するガイドのテスト（5.2） |

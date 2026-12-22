@@ -251,9 +251,11 @@ TEST(programs)
         put_field(file, LRX_OFF_STACK_SIZE, 64);
         while (changes-- != 0) {
             if (pick(3) == 0) {
-                file[pick(LRX_HEADER_SIZE)] = (uint8_t)random_bits();
+                size_t at = pick(LRX_HEADER_SIZE);
+                file[at] = (uint8_t)random_bits();
             } else {
-                put_field(file, (unsigned int)(LRX_OFF_LOAD + 2 * pick(5)), pick(2) == 0 ? PICK(edges) : random_bits() & 0xFFFFu);
+                unsigned int at = (unsigned int)(LRX_OFF_LOAD + 2 * pick(5));
+                put_field(file, at, pick(2) == 0 ? PICK(edges) : random_bits() & 0xFFFFu);
             }
         }
         if (pick(4) == 0) { /* 大きさの和が、上限のちょうど・1 つ超え・1 つ手前 */
@@ -348,7 +350,8 @@ TEST(system_calls)
         }
         bios_test_clear_output();
         if (pick(20) == 0) {
-            bios_test_fs_inject((int)pick(BIOS_TEST_FS_COMMANDS), (int)pick(2), -EIO);
+            int command = (int)pick(BIOS_TEST_FS_COMMANDS);
+            bios_test_fs_inject(command, (int)pick(2), -EIO);
         }
         bios_test_fs_set_chunk(pick(4) == 0 ? 1 + pick(300) : 0);
         /* 名前を、いくつかの番地に置いてから、引数を選ぶ */

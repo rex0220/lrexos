@@ -40,7 +40,10 @@ static int show(void)
             return result; /* 開いたファイルは、終わるときに OS が閉じる */
         }
     }
-    return size < 0 ? size : close(fd);
+    if (size == 0) {
+        size = close(fd);
+    }
+    return size < 0 ? size : close(STDOUT_FD); /* 書いた最後の行の失敗は、閉じて初めて分かることがある（/dev/led） */
 }
 
 /* argv[1] からの言葉を 1 行にして、メモの終わりに足す。0 か、負のエラー番号を返す */

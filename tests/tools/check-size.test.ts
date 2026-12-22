@@ -103,6 +103,15 @@ const GOOD_RECORDS: readonly TestRecord[] = [
   { address: 0xA000, length: 3000 },
 ];
 
+/** 0 ページの記録だけ（コードの大きさを変えるテストで使う）。 */
+const PAGE0 = GOOD_RECORDS.slice(0, 2);
+
+/** 記録のテストに使う配置。0 ページの 2 つの領域と、コードの大きさを決める（イメージの欠けの検査に合わせる）。 */
+function areasFor(header0: number, header8: number, codeSize: number): TestArea[] {
+  const areas = withArea(goodAreas(codeSize), { name: '_HEADER0', start: 0, size: header0 });
+  return withArea(areas, { name: '_HEADER8', start: 0, size: header8 });
+}
+
 function check(areas: readonly TestArea[], records: readonly TestRecord[] = GOOD_RECORDS) {
   return checkSize({ map: makeMap(areas), noi: makeNoi(areas), ihx: makeIhx(records) });
 }
@@ -151,13 +160,13 @@ describe('正しい配置', () => {
 
 describe('コードと定数の区間（0xA000 以上 0xF000 未満）', () => {
   it('区間をちょうど使い切るのは通る', () => {
-    const result = check(goodAreas(0x5000, 300), [{ address: 0xA000, length: 0x5000 }]);
+    const result = check(goodAreas(0x5000, 300), [...PAGE0, { address: 0xA000, length: 0x5000 }]);
     expect(result.errors).toEqual([]);
     expect(result.code).toBe(20480);
   });
 
   it('1 バイトでも超えると失敗する', () => {
-    const result = check(goodAreas(0x5001, 0), [{ address: 0xA000, length: 0x5000 }]);
+    const result = check(goodAreas(0x5001, 0), [...PAGE0, { address: 0xA000, length: 0x5000 }]);
     expect(result.errors.some((error) => error.startsWith('code: area _CODE (0xA000-0xF001)'))).toBe(true);
   });
 
@@ -225,7 +234,7 @@ describe('予期しない領域', () => {
       { name: '_XDATA', start: 0xF400, size: 0 },
       { name: '_HEADER3', start: 0, size: 3 },
     ];
-    expect(check(areas).errors).toEqual([]);
+    expect(check(areas, [...GOOD_RECORDS, { address: 0x0018, length: 3 }]).errors).toEqual([]);
   });
 
   it('絶対番地の領域（_CABS・_DABS）に中身があると失敗する', () => {
@@ -236,7 +245,8 @@ describe('予期しない領域', () => {
 
 describe('イメージの記録（0 ページと、コードと定数の区間の中だけ）', () => {
   it('0 ページの終わり（0x00FF）と、コードの区間の両端は通る', () => {
-    const result = check(goodAreas(), [
+    const areas = withArea(areasFor(1, 0, 1), { name: '_GSFINAL', start: 0xEFFF, size: 1 });
+    const result = check(areas, [
       { address: 0x00FF, length: 1 },
       { address: 0xA000, length: 1 },
       { address: 0xEFFF, length: 1 },
@@ -272,22 +282,22 @@ describe('イメージの記録（0 ページと、コードと定数の区間�
 describe('イメージの記録の重なり（0 ページの ABS の領域の重なりは、ここで見つかる）', () => {
   // GOOD_RECORDS の行: 1 = 0x0000 の 3 B、2 = 0x0066 の 2 B、3〜 = 0xA000 から 32 B ずつ
   it('0 ページの中で、同じ番地の記録が 2 つあると失敗する', () => {
-    const result = check(goodAreas(), [{ address: 0x0000, length: 3 }, { address: 0x0000, length: 3 }, { address: 0xA000, length: 16 }]);
+    const result = check(areasFor(3, 3, 16), [{ address: 0x0000, length: 3 }, { address: 0x0000, length: 3 }, { address: 0xA000, length: 16 }]);
     expect(result.errors).toEqual(['image: overlap: records 0x0000-0x0003 (line 1) and 0x0000-0x0003 (line 2)']);
   });
 
   it('0 ページの中で、一部だけ重なっても失敗する', () => {
-    const result = check(goodAreas(), [{ address: 0x0008, length: 3 }, { address: 0x000A, length: 3 }, { address: 0xA000, length: 16 }]);
+    const result = check(areasFor(3, 3, 16), [{ address: 0x0008, length: 3 }, { address: 0x000A, length: 3 }, { address: 0xA000, length: 16 }]);
     expect(result.errors).toEqual(['image: overlap: records 0x0008-0x000B (line 1) and 0x000A-0x000D (line 2)']);
   });
 
   it('コードの区間の中の重なりも失敗する（ファイルの中の順が逆でも）', () => {
-    const result = check(goodAreas(), [{ address: 0xA010, length: 16 }, { address: 0xA000, length: 17 }]);
+    const result = check(areasFor(0, 0, 32), [{ address: 0xA010, length: 16 }, { address: 0xA000, length: 17 }]);
     expect(result.errors).toEqual(['image: overlap: records 0xA000-0xA011 (line 2) and 0xA010-0xA020 (line 1)']);
   });
 
   it('大きい記録の中に入っている記録と、その後ろで重なる記録を、どちらも見つける', () => {
-    const result = check(goodAreas(), [
+    const result = check(areasFor(0, 0, 33), [
       { address: 0xA000, length: 32 },
       { address: 0xA004, length: 2 },
       { address: 0xA01F, length: 2 },
@@ -299,26 +309,55 @@ describe('イメージの記録の重なり（0 ページの ABS の領域の重
   });
 
   it('隣り合うだけの記録は通る', () => {
-    const result = check(goodAreas(), [{ address: 0x0000, length: 3 }, { address: 0x0003, length: 5 }, { address: 0xA000, length: 16 }, { address: 0xA010, length: 16 }]);
+    const result = check(areasFor(3, 5, 32), [{ address: 0x0000, length: 3 }, { address: 0x0003, length: 5 }, { address: 0xA000, length: 16 }, { address: 0xA010, length: 16 }]);
     expect(result.errors).toEqual([]);
   });
 
   it('番地の順に並んでいない記録は、重なっていなければ通る', () => {
-    const result = check(goodAreas(), [{ address: 0xA020, length: 16 }, { address: 0x0066, length: 2 }, { address: 0xA000, length: 32 }, { address: 0x0000, length: 3 }]);
+    const result = check(areasFor(3, 2, 48), [{ address: 0xA020, length: 16 }, { address: 0x0066, length: 2 }, { address: 0xA000, length: 32 }, { address: 0x0000, length: 3 }]);
     expect(result.errors).toEqual([]);
+  });
+});
+
+describe('イメージの欠け（マップにあるコードと定数が、すべて記録にあること。Codex 6C-M01）', () => {
+  it.each([
+    ['先頭の 1 バイト', [{ address: 0xA001, length: 63 }], ['0xA000-0xA001 (_CODE)']],
+    ['途中の 1 バイト', [{ address: 0xA000, length: 10 }, { address: 0xA00B, length: 53 }], ['0xA00A-0xA00B (_CODE)']],
+    ['最後の 1 バイト', [{ address: 0xA000, length: 63 }], ['0xA03F-0xA040 (_CODE)']],
+    ['2 か所', [{ address: 0xA020, length: 16 }, { address: 0xA000, length: 16 }], ['0xA010-0xA020 (_CODE)', '0xA030-0xA040 (_CODE)']],
+    ['全部（後ろの領域の記録だけがある）', [{ address: 0xA040, length: 1 }], ['0xA000-0xA040 (_CODE)']],
+  ])('コードの領域の%sに記録が無いと失敗する', (_label, records, missing) => {
+    expect(check(areasFor(3, 2, 64), [...PAGE0, ...records]).errors).toEqual(missing.map((range) => `image: no record for ${range}`));
+  });
+
+  it('2 つの領域にまたがる欠けは、領域ごとに知らせる。大きさが 0 の領域と、変数の領域には、記録が要らない', () => {
+    const areas = withArea(areasFor(3, 2, 64), { name: '_HOME', start: 0xA040, size: 16 });
+    expect(check(areas, [...PAGE0, { address: 0xA000, length: 0x50 }]).errors).toEqual([]);
+    expect(check(areas, [...PAGE0, { address: 0xA000, length: 0x3F }, { address: 0xA041, length: 15 }]).errors).toEqual([
+      'image: no record for 0xA03F-0xA040 (_CODE)',
+      'image: no record for 0xA040-0xA041 (_HOME)',
+    ]);
+  });
+
+  it('0 ページの記録の合計が、_HEADER* の合計と違うと失敗する（番地はマップに無い）', () => {
+    const code = { address: 0xA000, length: 3000 };
+    const error = (bytes: number) => [`image: page 0 has ${bytes} B, but the _HEADER areas have 5 B`];
+    expect(check(goodAreas(), [{ address: 0x0000, length: 3 }, code]).errors).toEqual(error(3));
+    expect(check(goodAreas(), [code]).errors).toEqual(error(0));
+    expect(check(goodAreas(), [...PAGE0, { address: 0x0010, length: 1 }, code]).errors).toEqual(error(6));
   });
 });
 
 describe('OS の大きさ（目標 16 KiB、上限 24 KiB）', () => {
   it('ちょうど 16 KiB は、警告にならない', () => {
-    const result = check(goodAreas(12288, 3072), [{ address: 0xA000, length: 12288 }]);
+    const result = check(goodAreas(12288, 3072), [...PAGE0, { address: 0xA000, length: 12288 }]);
     expect(result.total).toBe(SIZE_TARGET);
     expect(result.warnings).toEqual([]);
     expect(result.errors).toEqual([]);
   });
 
   it('16 KiB を 1 バイト超えると警告する（失敗にはしない）', () => {
-    const result = check(goodAreas(12289, 3072), [{ address: 0xA000, length: 12289 }]);
+    const result = check(goodAreas(12289, 3072), [...PAGE0, { address: 0xA000, length: 12289 }]);
     expect(result.total).toBe(SIZE_TARGET + 1);
     expect(result.warnings).toEqual(['size: the OS is 16385 B, over the target of 16384 B (16 KiB)']);
     expect(result.errors).toEqual([]);
@@ -326,14 +365,14 @@ describe('OS の大きさ（目標 16 KiB、上限 24 KiB）', () => {
   });
 
   it('ちょうど 24 KiB（3 つの区間を使い切る）は、失敗にならない', () => {
-    const result = check(goodAreas(0x5000, 0xC00), [{ address: 0xA000, length: 0x5000 }]);
+    const result = check(goodAreas(0x5000, 0xC00), [...PAGE0, { address: 0xA000, length: 0x5000 }]);
     expect(result.total).toBe(SIZE_LIMIT);
     expect(result.errors).toEqual([]);
     expect(result.warnings).toHaveLength(1);
   });
 
   it('24 KiB を超えると失敗する（区間の誤りも、あわせて出す）', () => {
-    const result = check(goodAreas(0x5000, 0xC01), [{ address: 0xA000, length: 0x5000 }]);
+    const result = check(goodAreas(0x5000, 0xC01), [...PAGE0, { address: 0xA000, length: 0x5000 }]);
     expect(result.total).toBe(SIZE_LIMIT + 1);
     expect(result.errors).toContain('size: the OS is 24577 B, over the limit of 24576 B (24 KiB)');
     expect(result.errors.some((error) => error.startsWith('data: area _DATA'))).toBe(true);
@@ -390,7 +429,7 @@ describe('マップと記号の一覧の突き合わせ', () => {
 });
 
 describe('Intel HEX の読み取り', () => {
-  const areas = goodAreas();
+  const areas = areasFor(0, 0, 3); // 下の記録（0xA000 から 3 バイト）と同じ大きさ
   const run = (ihx: string) => checkSize({ map: makeMap(areas), noi: makeNoi(areas), ihx });
 
   it('チェックサムの誤りは失敗する', () => {
@@ -461,13 +500,24 @@ describe('実際のビルド（build/lrexos.*）', () => {
     expect(symbol('s__DATA')).toBe(0xF000);
   });
 
+  it('今の OS のイメージの記録を、どれか 1 つ抜くと、検査に落ちる（Codex 6C-M01）', () => {
+    const lines = build('lrexos.ihx').split('\n').filter((line) => line !== '');
+    const [map, noi] = [build('lrexos.map'), build('lrexos.noi')];
+    expect(lines.length).toBeGreaterThan(100);
+    const unnoticed = lines.filter((_, removed) => {
+      const ihx = `${lines.filter((_line, index) => index !== removed).join('\n')}\n`;
+      return checkSize({ map, noi, ihx }).errors.length === 0;
+    });
+    expect(unnoticed).toEqual([]);
+  });
+
   it('今の OS のイメージの記録を 1 つ重ねると、検査に落ちる', () => {
     const lines = build('lrexos.ihx').split('\n');
     const first = lines[0] ?? '';
     expect(first.startsWith(':')).toBe(true);
     const result = checkSize({ map: build('lrexos.map'), noi: build('lrexos.noi'), ihx: [first, ...lines].join('\n') });
-    expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toMatch(/^image: overlap: records 0x[0-9A-F]{4}-0x[0-9A-F]{4} \(line 1\) and /);
+    expect(result.errors.slice(1)).toEqual([expect.stringMatching(/^image: page 0 has /)]); // 先頭の記録は、0 ページのもの
   });
 
   // 「make の検査に通ったイメージは、Z80-Lens が読める」ことを、同じ入力を両方に渡して確かめる（2.3）。
@@ -535,10 +585,10 @@ describe('コマンドとして動かす（node tools/check-size.ts）', () => {
     rmSync(work, { recursive: true, force: true });
   });
 
-  function files(areas: readonly TestArea[]): string[] {
+  function files(areas: readonly TestArea[], records: readonly TestRecord[] = GOOD_RECORDS): string[] {
     writeFileSync(`${work}os.map`, makeMap(areas));
     writeFileSync(`${work}os.noi`, makeNoi(areas));
-    writeFileSync(`${work}os.ihx`, makeIhx(GOOD_RECORDS));
+    writeFileSync(`${work}os.ihx`, makeIhx(records));
     return [`${work}os.map`, `${work}os.noi`, `${work}os.ihx`, `${work}size.txt`];
   }
 
@@ -558,7 +608,7 @@ describe('コマンドとして動かす（node tools/check-size.ts）', () => {
   });
 
   it('警告だけなら 0 で終わる', () => {
-    const run = tool(files(goodAreas(12289, 3072)));
+    const run = tool(files(goodAreas(12289, 3072), [...PAGE0, { address: 0xA000, length: 12289 }]));
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('warning: size: the OS is 16385 B');
   });

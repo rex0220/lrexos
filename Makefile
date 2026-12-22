@@ -6,7 +6,7 @@
 #                   大きさの報告（build/size.txt）と、アプリ（build/bin/*.lrx）と、初期 FS（build/rootfs.json）。
 #                   大きさと配置が決まりに外れると、失敗する
 #   make libc       libc のライブラリ（build/libc/lrexos.lib）
-#   make apps       アプリ（build/bin/*.lrx。Phase 3 は hello・ls・cat）
+#   make apps       アプリ（build/bin/*.lrx。apps/ の hello とサンプルアプリ、commands/ の外部コマンド）
 #   make rootfs     初期 FS のイメージ（build/rootfs.json。rootfs/ と、make apps のアプリから。毎回作り直す）
 #   make test-apps  確認用のアプリ（build/test-apps/*.lrx。tests/z80/apps/ から。npm test の前に作る）
 #   make check      大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
@@ -177,8 +177,9 @@ LIBC_OBJS   := $(LIBC_ASM_OBJS) $(LIBC_C_OBJS)
 CRT0        := $(LIBC_CRT0:%.s=$(OBJ)/%.rel)
 LIBC        := $(BUILD)/libc/lrexos.lib
 
-# アプリ（hello と、commands/ の外部コマンド）と、確認用のアプリ。ビルドのテストが、ほかのソースに変える
-APP_C        ?= apps/hello/hello.c $(sort $(wildcard commands/*.c))
+# アプリ（apps/<名前>/<名前>.c の hello とサンプルアプリ（AD-36）、commands/ の外部コマンド）と、確認用のアプリ。
+# ビルドのテストが、ほかのソースに変える
+APP_C        ?= $(sort $(wildcard apps/*/*.c)) $(sort $(wildcard commands/*.c))
 TEST_APP_DIR ?= tests/z80/apps
 TEST_APP_C   := $(sort $(wildcard $(TEST_APP_DIR)/*.c))
 # 計画 16.3 の例を、書き換えずにコンパイルするファイル。このファイルだけに warning 85 を消す指定を足す

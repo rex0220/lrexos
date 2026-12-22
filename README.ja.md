@@ -11,6 +11,7 @@ Linux や POSIX との互換ではなく、OS 全体を読んで、動かして�
 > Z80-Lens の core の上（lrexos モードと HostFS）で起動し、起動の表示を出して、常駐シェルで `help`・`cd`・`pwd`・`echo`・`reboot` が動きます。
 > カーネルは、パスの解決、FD の表、`/dev`、HostFS のファイルの読み書きを持ちます。
 > OS と別にビルドした C のプログラム（LRX。小さな libc とリンクする）が、システムコールで動きます。初期 FS の `/bin` に外部コマンドの `hello`・`ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` があり、シェルは `/bin` からコマンドを探します。
+> `/bin` には、使って試し、ソースを読むための小さなサンプルアプリも 4 本あります: `led`（LED で数を数える）・`guess`（思い浮かべた数を 8 回の質問で当てる）・`memo`（メモをファイルに残す）・`primes`（素数を出す）。ソースは [apps/](apps/) にあります。
 > シェルは、リダイレクト（`<`・`>`・`>>`）とパイプ（一時ファイルを使い、段を順に実行する）を扱います。`/dev/led` と `/dev/dip` を読み書きできます。エラーの表示の形は、そろえています。
 > 使い方は [docs/manual.md](docs/manual.md)（操作マニュアル）にあります。
 > ブラウザーの画面（Z80-Lens の LrexOS モード。シェルを動かし、OS の中を見て、ファイルを Export・Import する）は、できあがっていて、Z80-Lens v2.0.0 で公開します。それまでは、Z80-Lens の公開サイトに LrexOS モードはなく、下のヘッドレスのテストで動かします。
@@ -25,7 +26,7 @@ English: [README.md](README.md)
 [Z80-Lens](https://github.com/rex0220/z80-lens) を、このリポジトリの隣（`../z80-lens`）に取り出しておきます（版は [z80-lens.ref](z80-lens.ref) のコミット）。
 
 ```sh
-make             # OS のイメージ（build/lrexos.ihx・.noi・.map・size.txt）、コマンド（build/bin/*.lrx）、
+make             # OS のイメージ（build/lrexos.ihx・.noi・.map・size.txt）、コマンドとサンプル（build/bin/*.lrx）、
                  # 初期 FS（build/rootfs.json）を作る
 make check       # 配置と大きさ、共通の部分と libc、警告の設定、SDCC が誤ったコードを出すループの形を検査する
 make test-host   # 共通の部分と libc を、ホストの C コンパイラでテストする

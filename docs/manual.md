@@ -1,13 +1,13 @@
 # LrexOS 操作マニュアル（v0.5.0）
 
-版 0.8（Phase 5a。Z80-Lens の Stage 4b のステップ 6 の差分のレビュー 4B18）　2026-12-22
+版 0.9（Phase 5a。サンプルアプリ 4 本）　2026-12-22
 
 ## 0. この文書について
 
 - LrexOS を使う人のための説明です。シェルの使い方、コマンド、リダイレクトとパイプ、デバイス、エラーの文、制約を書きます。
 - 動きの正本は設計書（`requirements.md`・`architecture.md`・`syscall.md` など）です。食い違ったら、この文書を直します（`architecture.md` AD-34）。
 - `console` の枠の例は、テスト（`tests/z80/manual.test.ts`）が、初期 FS で起動した OS に同じ行を打って、出力が同じことを確かめています。どの枠も、起動した直後（カレントディレクトリは `/`）から始まります。
-- **自分のファイルがある FS で例を打つときは、気をつけてください。** 例の中でファイルを作る・書く・消す行（`/home` の `fruits.txt`・`copy.txt`・`hello.txt`・`n.txt`・`a.txt`・`b.txt` など）は、同じ名前のファイルがあれば、それを書き換えたり、消したりします。初期 FS と違う状態では、出力も変わることがあります。自分のファイルと重ならない名前で試してください。ファイルを変えるエラーの例は、どの状態でもエラーになる名前（`/dev/nosuch`・`/`）にしています。6 章の `nosuch` と `/home/readme.txt` は、その名前のプログラムがあれば、それを動かします。
+- **自分のファイルがある FS で例を打つときは、気をつけてください。** 例の中でファイルを作る・書く・消す行（`/home` の `fruits.txt`・`copy.txt`・`hello.txt`・`n.txt`・`a.txt`・`b.txt` など）は、同じ名前のファイルがあれば、それを書き換えたり、消したりします。3.4 の `memo` は、今あるメモ（`/home/memo.txt`）の終わりに足します。初期 FS と違う状態では、出力も変わることがあります。自分のファイルと重ならない名前で試してください。ファイルを変えるエラーの例は、どの状態でもエラーになる名前（`/dev/nosuch`・`/`）にしています。6 章の `nosuch` と `/home/readme.txt` は、その名前のプログラムがあれば、それを動かします。
 - v0.5.0 では、Z80-Lens の画面に LrexOS モードと、ファイルの Import・Export の画面が入ります（要件 REL-07）。1〜7 章は LrexOS の中の使い方、8 章は Z80-Lens の画面での使い方です。
 
 ## 1. 起動とプロンプト
@@ -30,6 +30,7 @@ lrex:/$ cd /home
 lrex:/home$ cat readme.txt
 Welcome to LrexOS.
 Type "help" to see the commands.
+Try the samples: led, guess, memo, primes
 lrex:/home$ pwd
 /home
 ```
@@ -43,7 +44,7 @@ lrex:/home$ pwd
 
 | パス | 中身 |
 |---|---|
-| `/bin` | 外部コマンド 11 本（3 章） |
+| `/bin` | 外部コマンド 11 本（3.2）と、サンプルアプリ 4 本（3.4） |
 | `/dev` | デバイス（5 章） |
 | `/etc` | 空 |
 | `/home` | `readme.txt` |
@@ -153,8 +154,8 @@ fruits.txt:banana
 readme.txt:Type "help" to see the commands.
 lrex:/home$ wc fruits.txt readme.txt
       3       3      20 fruits.txt
-      2       9      52 readme.txt
-      5      12      72 total
+      3      16      94 readme.txt
+      6      19     114 total
 lrex:/home$ head -n 2 fruits.txt
 apple
 banana
@@ -185,7 +186,67 @@ b c
 | コマンド | 終了コード |
 |---|---|
 | `grep` | 一致した行があれば 0、無ければ 1、エラーがあれば 2 |
-| ほかの 10 本 | 成功なら 0、失敗なら 1 |
+| ほかの 10 本と、サンプルアプリ（3.4） | 成功なら 0、失敗なら 1 |
+
+### 3.4 サンプルアプリ（4 本）
+
+使って試し、ソースを読むための小さなアプリです。`/bin` に入っていますが、`help` には出ません。ソースは、LrexOS のリポジトリの `apps/<名前>/<名前>.c` です。
+
+| アプリ | 動き | 見どころ |
+|---|---|---|
+| `led` | LED に 0〜255 の数を、1 つずつ増やしながら出し続けます。255 の次は 0 です。**Ctrl-C で終えます**（自分では終わりません） | デバイス（`/dev/led`）も、ファイルと同じに開いて書ける |
+| `guess` | 思い浮かべた 0〜255 の数を、8 回の質問で当てます。`y` か `n` で答えます。尋ねている数を LED にも出します | 1 回の答えで、数の 1 つのビットが決まる。LED の点いた所が、2 進の数になる |
+| `memo [言葉…]` | 言葉を空白 1 つでつないで、`/home/memo.txt` の終わりに 1 行足します。言葉が無ければ、書いてあるメモを出します | ファイルを作る・足す・読む |
+| `primes [上限]` | 上限まで（上限を含む）の素数を、1 行に 1 つ出します。上限は 0〜32767。無ければ 100 です | 引数を数として読む。出力を、パイプとファイルに使える |
+
+- `led` と `guess` は、引数を無視します。`primes` は、上限が正しくないとき、`primes: Invalid argument` を出して、何もせずに終わります。
+- `led` と `guess` が終わった後（Ctrl-C を含む）、LED は最後の値のままです。
+- `led` は、4 MHz で 1 秒に約 8 つ進みます（一巡りに約 32 秒）。速度を変えると、速さも変わります。
+- `guess` の答えは、小文字の `y` か `n` だけの行です。ほかの行（空の行、`Y`、`yes`、前後の空白を含む）では `Please answer y or n.` を出して、同じことを尋ね直します。行の先頭の Ctrl-D で、当てずに終わります。
+- `memo` のファイルは、どのディレクトリで打っても `/home/memo.txt` です。言葉はシェルの引数なので、1 行は 15 語までです（引用符で囲めば、1 つの語になります）。`<`・`>`・`|` を含む言葉も、引用符で囲みます。全部消すには `rm /home/memo.txt` です。ページを閉じる前に Export すれば、手元に残せます（8.4）。
+- `primes` は、大きい数ほど、調べるのに時間がかかります。4 MHz では、1000 までが約 2 秒、32767 までが約 3 分です。途中で Ctrl-C を押すと止まります。
+
+```console
+lrex:/$ memo
+No memos yet. Try: memo buy milk
+lrex:/$ memo buy milk
+lrex:/$ memo call "Alice  B" at 3
+lrex:/$ memo
+buy milk
+call Alice  B at 3
+lrex:/$ memo | grep milk
+buy milk
+lrex:/$ primes 10
+2
+3
+5
+7
+lrex:/$ primes 1000 | wc
+    168     168     643
+lrex:/$ primes 40000
+primes: Invalid argument
+```
+
+次の 2 つは、130 を思い浮かべたときの `guess` と、途中で Ctrl-C を押した `led` です。
+
+```text
+lrex:/$ guess
+Think of a number from 0 to 255. I will find it in 8 questions.
+Answer y (yes) or n (no), and press Enter.
+Is it 128 or more? y
+Is it 192 or more? n
+Is it 160 or more? n
+Is it 144 or more? n
+Is it 136 or more? n
+Is it 132 or more? n
+Is it 130 or more? y
+Is it 131 or more? n
+Your number is 130.
+lrex:/$ led
+Counting on the LEDs. Press Ctrl-C to stop.
+^C
+lrex:/$
+```
 
 ## 4. リダイレクトとパイプ
 
@@ -236,7 +297,7 @@ cat
 cp
 wc
 lrex:/$ ls /bin | wc
-      1      11      62
+      1      15      88
 lrex:/$ echo a | cat | cat | cat
 a
 lrex:/$ help | head -n 1
@@ -471,3 +532,4 @@ HostFS のファイルを、**ファイル** のパネルで扱います。
 | 0.6 | 2026-12-21 | 8 章（Z80-Lens の画面での使い方）を足した（Z80-Lens の Stage 4b のステップ 6。設計書 AD-34。Z80-Lens の S4b-10）。パイプの途中で止めて `/tmp` に置かない注意（Z80-Lens の 4B1-m08）は、4.2 の注意を 8.5 からも指した。0 章の画面の説明を直した |
 | 0.7 | 2026-12-22 | Z80-Lens の Stage 4b のステップ 6 のレビュー（`architecture.md` 付録 B.38。Z80-Lens の S4b-34）による。Reset・Import・初期 FS に戻すの後は、OS が起動の入口で止まり、Run で起動すること（1 章・8.1。4B17-M02）、履歴は Step でも 500,000 命令を超えると消えること（8.6。4B17-m02）、過去の位置で使える一覧の操作と、止めている間に打てる条件（8.2・8.6。4B17-m03）を直した |
 | 0.8 | 2026-12-22 | Z80-Lens の Stage 4b のステップ 6 の差分のレビュー（`architecture.md` 付録 B.39。Z80-Lens の S4b-35）による。ターミナルには、実行中も打てること（8.2。0.7 で「止めているときだけ」と誤って書いた。4B18-M01）、履歴から始めが消えるのは、コマンドの始めから Pause までの命令が 500,000 を超えたときで、コマンドの長さの秒では決まらないこと（8.6。4B18-m01）を直した |
+| 0.9 | 2026-12-22 | サンプルアプリ 4 本（`led`・`guess`・`memo`・`primes`。要件 8.3。`syscall.md` 8.1）の説明（3.4）を足した。初期 FS の表、`readme.txt`・`ls /bin` を使う例の出力、3.3 の表、0 章の注意を合わせた |

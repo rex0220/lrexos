@@ -10,6 +10,7 @@ The goal is not Linux or POSIX compatibility, but an OS small enough to read, ru
 > The OS boots on the Z80-Lens core (lrexos mode, with its HostFS), prints its banner and runs a resident shell with `help`, `cd`, `pwd`, `echo` and `reboot`.
 > The kernel resolves paths, keeps a file descriptor table, answers `/dev`, and reads and writes HostFS files.
 > C programs built separately from the OS (LRX files, linked with a small libc) run through system calls: the initial file system holds the external commands `hello`, `ls`, `cat`, `cp`, `rm`, `mkdir`, `uname`, `grep`, `wc`, `head` and `hexdump` in `/bin`, and the shell looks commands up there.
+> `/bin` also has four small sample programs to try and to read: `led` (count on the LEDs), `guess` (find your number in 8 questions), `memo` (keep notes in a file) and `primes`. Their sources are in [apps/](apps/).
 > The shell handles redirection (`<`, `>`, `>>`) and pipes (through temporary files, running the stages one after another). `/dev/led` and `/dev/dip` can be read and written, and error messages follow common forms.
 > The operation manual is [docs/manual.md](docs/manual.md) (Japanese).
 > The browser UI (LrexOS mode in Z80-Lens: run the shell, look inside the OS, and export and import its files) is ready and will be released with Z80-Lens v2.0.0. Until then, the public Z80-Lens site does not have LrexOS mode, and the OS runs in the headless tests below.
@@ -24,7 +25,7 @@ You need [SDCC](https://sdcc.sourceforge.net/) 4.6.0 (exactly this version, with
 and a checkout of [Z80-Lens](https://github.com/rex0220/z80-lens) next to this repository (`../z80-lens`, at the commit in [z80-lens.ref](z80-lens.ref)).
 
 ```sh
-make             # build the OS image (build/lrexos.ihx, .noi, .map, size.txt), the commands (build/bin/*.lrx)
+make             # build the OS image (build/lrexos.ihx, .noi, .map, size.txt), the commands and samples (build/bin/*.lrx)
                  # and the initial file system (build/rootfs.json)
 make check       # check the layout and size, the portable part and libc, the warning settings,
                  # and loops that SDCC 4.6.0 compiles wrongly

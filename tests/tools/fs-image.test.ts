@@ -153,10 +153,11 @@ describe('作るイメージ（AD-30、HP-10、要件 FS-08）', () => {
   it('今のリポジトリの rootfs/ と make apps のアプリから作った build/rootfs.json（make rootfs）', () => {
     const bytes = readFileSync(`${root}build/rootfs.json`);
     const text = bytes.toString('utf8');
-    const commands = ['cat', 'cp', 'grep', 'head', 'hello', 'hexdump', 'ls', 'mkdir', 'rm', 'uname', 'wc'];
-    const apps = commands.map((name) => `${root}build/bin/${name}.lrx`);
+    // 外部コマンド 11 本と、サンプルアプリ 4 本（AD-36）
+    const names = ['cat', 'cp', 'grep', 'guess', 'head', 'hello', 'hexdump', 'led', 'ls', 'memo', 'mkdir', 'primes', 'rm', 'uname', 'wc'];
+    const apps = names.map((name) => `${root}build/bin/${name}.lrx`);
     expect(buildFsImage(`${root}rootfs`, apps).text).toBe(text);
-    expect(paths(text)).toEqual(['/bin', ...commands.map((name) => `/bin/${name}`), '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
+    expect(paths(text)).toEqual(['/bin', ...names.map((name) => `/bin/${name}`), '/dev', '/etc', '/home', '/home/readme.txt', '/tmp']);
     expectSameThroughZ80Lens(bytes);
   });
 });

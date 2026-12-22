@@ -1,5 +1,5 @@
 // 初期 FS（make rootfs が作った build/rootfs.json）で起動し、外部コマンドを動かす（Phase 3 Step 4。
-// docs/architecture.md の AD-30。要件 FS-08、CMD-04、TST-01）。
+// docs/architecture.md の AD-30・AD-36。要件 FS-08、CMD-04、CMD-05、TST-01）。サンプルアプリの動きは samples.test.ts。
 // HostFS は Z80-Lens の本物で、イメージを Import の検査に通して読み込む。
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -24,7 +24,9 @@ describe('初期 FS（build/rootfs.json）', () => {
     const machine = boot();
     expect(machine.boot.text.replace(/\r\n/g, '\n')).toBe(banner('HostFS (protocol 1)'));
     expect(run(machine, 'ls')).toBe(`bin  dev  etc  home  tmp\n${PROMPT}`);
-    expect(run(machine, 'ls /bin')).toBe(`cat  cp  grep  head  hello  hexdump  ls  mkdir  rm  uname  wc\n${PROMPT}`);
+    expect(run(machine, 'ls /bin')).toBe(
+      `cat  cp  grep  guess  head  hello  hexdump  led  ls  memo  mkdir  primes  rm  uname  wc\n${PROMPT}`,
+    );
     expect(run(machine, 'ls /dev')).toBe(`dip  led  null  tty\n${PROMPT}`);
     expect(run(machine, 'ls /etc')).toBe(PROMPT);
     expect(run(machine, 'ls /tmp')).toBe(PROMPT);
@@ -52,5 +54,6 @@ describe('初期 FS（build/rootfs.json）', () => {
 
   it('readme.txt は、ASCII の文で、LF で終わる（OS が出す文は英語。要件 ERR-04 にそろえる）', () => {
     expect(README).toMatch(/^[\x20-\x7e\n]+\n$/);
+    expect(README).toContain('Try the samples: led, guess, memo, primes\n'); // help に載せないので、ここで知らせる（AD-36）
   });
 });

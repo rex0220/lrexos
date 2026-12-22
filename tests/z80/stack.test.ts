@@ -15,6 +15,7 @@ import { SYS, code, halt, ld, ret, rst08, startProgram, syscall, sysargs } from 
 import { BUF, Bios, O, RECORD, errno, pattern } from './bios';
 import { Kernel } from './kernel';
 import { cApp } from './apps';
+import { breakAt, runWithStatus } from './commands';
 import { LRX } from '../../tools/lrx-builder.ts';
 import { calls, cstring, fsWithPrograms, hello, lrx } from './lrx';
 import { HOSTFS_PORTS, KSTACK_END, KSTACK_START, LrexMachine, VERSION, VersionOnlyHostFs } from './machine';
@@ -320,7 +321,8 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
     expect(machine.fs?.handles()).toEqual([]);
   });
 
-  it('C のアプリの実行（crt0・libc・補助関数・外部コマンド・パイプ。シェルから。Phase 3 Step 3・4、Phase 4 Step 2〜4）', () => {
+  it('C のアプリの実行（crt0・libc・補助関数・外部コマンド・パイプ・サンプル。シェルから。Phase 3 Step 3・4、Phase 4 Step 2〜4、Phase 5a）', () => {
+    const led = cApp('bin', 'led');
     const machine = tracked({
       hostFs: fsWithPrograms(
         {
@@ -335,6 +337,10 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
           '/bin/wc': cApp('bin', 'wc').lrx,
           '/bin/head': cApp('bin', 'head').lrx,
           '/bin/hexdump': cApp('bin', 'hexdump').lrx,
+          '/bin/led': led.lrx,
+          '/bin/guess': cApp('bin', 'guess').lrx,
+          '/bin/memo': cApp('bin', 'memo').lrx,
+          '/bin/primes': cApp('bin', 'primes').lrx,
           '/home/lines': new TextEncoder().encode('one a\ntwo b\nthree a\nfour\n\x7f\x80 tail'),
           '/home/data': Uint8Array.from({ length: 1300 }, (_, index) => 0x20 + (index % 95)),
           '/bin/abi': cApp('test-apps', 'abi').lrx,
@@ -395,6 +401,23 @@ describe('OS のスタックの使用量（要件 MEM-03）', () => {
       ['command: hexdump (2 files)', () => void machine.line('hexdump /home/lines /home/readme.txt')],
       ['command: head > /dev/led', () => void machine.line('head -n 1 /home/readme.txt > /dev/led')],
       ['pipe: cat | grep | wc', () => void machine.line('cat /home/lines /home/data | grep a | wc')],
+      // サンプルアプリ（syscall.md の 8.1）
+      ['sample: led (0-2, Ctrl-C)', () => {
+        const { output } = runWithStatus(machine, 'led', breakAt(machine, led.symbol('_lrx_write_all'), 5));
+        expect(output.endsWith('^C\nlrex:/$ ')).toBe(true);
+      }],
+      ['sample: guess (8 answers, 1 retry)', () => {
+        for (const text of ['guess', 'y', 'y', 'n', 'x', 'n', 'y', 'n', 'n', 'n']) {
+          machine.line(text);
+        }
+        expect(machine.board.leds.value).toBe(200);
+      }],
+      ['sample: memo (add, show)', () => {
+        machine.line('memo buy milk');
+        machine.line('memo');
+      }],
+      ['sample: primes 100', () => void machine.line('primes')],
+      ['sample: primes x (EINVAL)', () => void machine.line('primes x')],
       // 最後に置く: FD 1 を /dev/led に差し替えたまま終わる
       ['C app: hello, output error (lrx_perror)', () => {
         const k = new Kernel(machine);

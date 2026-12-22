@@ -317,8 +317,8 @@ function names(directory: string): string[] {
   return existsSync(path) ? readdirSync(path).sort() : [];
 }
 
-/** make apps が作るアプリ（apps/hello と commands/ の外部コマンド。名前の順） */
-const APPS = ['cat', 'cp', 'grep', 'head', 'hello', 'hexdump', 'ls', 'mkdir', 'rm', 'uname', 'wc'];
+/** make apps が作るアプリ（apps/ の hello とサンプルアプリ 4 本（AD-36）、commands/ の外部コマンド。名前の順） */
+const APPS = ['cat', 'cp', 'grep', 'guess', 'head', 'hello', 'hexdump', 'led', 'ls', 'memo', 'mkdir', 'primes', 'rm', 'uname', 'wc'];
 
 /** 計画 16.3 の例（argc と argv を使わないので、warning 85 が出る）。 */
 const PLAN_EXAMPLE = '#include <stdio.h>\nint main(int argc, char **argv)\n{\n    puts("Hello, LrexOS!");\n    return 0;\n}\n';

@@ -7,7 +7,7 @@ import { HOST_FS_MAX_FILE_BYTES } from '@z80-lens/hostfs';
 import { describe, expect, it } from 'vitest';
 import { BUF, Bios, GUARD, O, RECORD, ScriptedHostFs, TYPE, errno, pattern, real, scripted } from './bios';
 import { fileDigests } from './commands';
-import { CALL_IX, LrexMachine, PROMPT, banner, lf } from './machine';
+import { CALL_IX, HOSTFS_PORTS, LrexMachine, PROMPT, VersionOnlyHostFs, banner, lf } from './machine';
 
 /** HostFS のコマンドの番号（docs/hostfs-protocol.md の 4.1）。 */
 const CMD = { OPEN: 0x03, CLOSE: 0x04, READ: 0x05, WRITE: 0x06, STAT: 0x08, READDIR: 0x0E } as const;
@@ -145,6 +145,17 @@ describe('分けた転送の途中の失敗（docs/bios.md の BD-07。要件 FS
     expect(bios.read(0, 300)).toBe(256);
     device.replies.push({ status: 0x01, error: errno('EBADF') });
     expect(bios.read(0, 300)).toBe(-errno('EBADF'));
+  });
+
+  it('READ も WRITE も、求めた分より短い答えで止め、残りのコマンドを送らない（6.5）', () => {
+    const { device, bios } = scripted();
+    device.replies.push({ data: [...pattern(256)] }, { data: [...pattern(100)] }, { data: [...pattern(200)] });
+    expect(bios.read(0, 700)).toBe(356);
+    expect(device.operations().map((record) => record.length)).toEqual([256, 256]);
+    device.replies.splice(0);
+    device.replies.push({ length: 256 }, { length: 255 }, { length: 200 });
+    expect(bios.write(0, 700)).toBe(511);
+    expect(device.operations().slice(2).map((record) => record.length)).toEqual([256, 256]);
   });
 
   it('範囲の外の答え（EIO）も、それまでの合計が 1 以上なら合計を返す', () => {
@@ -474,6 +485,39 @@ describe('接続と reboot（docs/bios.md の 6.2、BD-05。要件 BOOT-04）', 
     expect(bios.open('/f', O.READ)).toBe(0);
   });
 
+  it.each([
+    ['RESET が失敗する', new VersionOnlyHostFs(1, 0x01), 0],
+    ['GET_VERSION が失敗する（ARGUMENT に 1 が残っていても使わない）', new VersionOnlyHostFs(1, 0x02), 0],
+    ['版が 0', new VersionOnlyHostFs(0), 0],
+    ['版が 2', new VersionOnlyHostFs(2), 2],
+    ['版の上のバイトだけが違う', new VersionOnlyHostFs(0x0201), 0x0201],
+  ])('bios_fs_connect: %s なら EIO と版を返し、ファイルの操作も EIO のまま（6.2 の 2〜4）', (_, device, version) => {
+    const machine = new LrexMachine({ devices: [[HOSTFS_PORTS, device]] });
+    const bios = new Bios(machine);
+    expect(lf(machine.boot.text)).toBe(banner(version === 0 ? 'none (HostFS not found)' : `none (HostFS protocol ${version} not supported)`));
+    expect(bios.connect()).toEqual({ value: -errno('EIO'), version });
+    expect(bios.stat('/').value).toBe(-errno('EIO'));
+  });
+
+  it('bios_fs_connect: 接続できた後のつなぎ直しが失敗したら、ファイルの操作は、何も送らずに EIO', () => {
+    const device = new VersionOnlyHostFs(1);
+    const bios = new Bios(new LrexMachine({ devices: [[HOSTFS_PORTS, device]] }));
+    expect(bios.connect()).toEqual({ value: 0, version: 1 });
+    for (const failing of [0x01, 0x02]) {
+      device.failing = undefined;
+      expect(bios.connect()).toEqual({ value: 0, version: 1 });
+      device.failing = failing;
+      expect(bios.connect()).toEqual({ value: -errno('EIO'), version: 0 });
+      const sent = device.commands.length;
+      expect(bios.stat('/').value).toBe(-errno('EIO'));
+      expect(device.commands.length).toBe(sent);
+    }
+  });
+
+  it('bios_fs_connect: HostFS が無いボードでは、EIO と 0 を返す', () => {
+    expect(new Bios(new LrexMachine({ hostFs: 'none' })).connect()).toEqual({ value: -errno('EIO'), version: 0 });
+  });
+
   it('bios_fs_connect を呼び直すと、版 1 を返して接続し直す（すべてのハンドルを閉じる）', () => {
     const { machine, bios } = real();
     putFile(machine, '/f', pattern(10));
@@ -481,6 +525,19 @@ describe('接続と reboot（docs/bios.md の 6.2、BD-05。要件 BOOT-04）', 
     expect(bios.connect()).toEqual({ value: 0, version: 1 });
     expect(machine.fs?.handles()).toEqual([]);
     expect(machine.line('echo ok')).toBe(`echo ok\nok\n${PROMPT}`);
+  });
+});
+
+describe('hostfs_xfer.s を直接呼ぶ（docs/bios.md の 6.5・7 章）', () => {
+  it.each(['_hostfs_data_in', '_hostfs_data_out'])('%s: 長さ 0・1・255・256 を、A に残っている値によらず、ちょうどその回数だけ運ぶ', (name) => {
+    const spent = (a: number, length: number) => real().machine.call(name, { a, hl: BUF, de: length }).tStates;
+    const one = spent(0, 1);
+    for (const a of [0x00, 0xff]) {
+      expect(spent(a, 0)).toBeLessThan(one); // INIR・OTIR を実行しない（実行すると 256 バイトを運ぶ）
+      for (const length of [1, 255, 256]) {
+        expect(spent(a, length)).toBe(one + 21 * (length - 1)); // くり返しは 1 バイト 21 T ステート
+      }
+    }
   });
 });
 

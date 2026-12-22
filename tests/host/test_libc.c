@@ -522,6 +522,9 @@ TEST(parse_dec_reads_digits_up_to_max)
     CHECK_INT(parse("1", 0), -EINVAL);
     CHECK_INT(parse("10", 32767u), 10);
     CHECK_INT(parse("007", 32767u), 7);
+    CHECK_INT(parse("9", 9), 9); /* 0〜9 のどの数字も読む */
+    CHECK_INT(parse("12340", 65535u), 12340);
+    CHECK_INT(parse("56789", 65535u), 56789);
     CHECK_INT(parse("32767", 32767u), 32767);
     CHECK_INT(parse("032767", 32767u), 32767);
     CHECK_INT(parse("32768", 32767u), -EINVAL);

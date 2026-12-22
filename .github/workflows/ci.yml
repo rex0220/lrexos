@@ -87,6 +87,9 @@ jobs:
       - name: make test-host（ホストの C のテスト）
         run: make test-host
 
+      - name: make test-host-san（同じテストを、ASan と UBSan を付けて）
+        run: make test-host-san
+
       - name: npm ci
         run: npm ci
 

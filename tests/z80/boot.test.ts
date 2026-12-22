@@ -46,6 +46,21 @@ describe('起動（要件 BOOT-01〜BOOT-03）', () => {
     expect(machine.line('nosuch')).toBe(`nosuch\nnosuch: I/O error\n${PROMPT}`);
   });
 
+  it('起動のたびに、変数の領域だけを 0 で埋めてから、共通の部分に入る（docs/architecture.md の 3.1）', () => {
+    const machine = new LrexMachine();
+    const start = machine.symbol('s__DATA');
+    const end = machine.symbol('s__HEAP');
+    expect(end - start).toBeGreaterThan(256);
+    machine.poke(start - 1, new Uint8Array(end - start + 2).fill(0xa5));
+    // reboot と同じ入口。フラグとレジスタは、起動の後に残った値（決まっていない）
+    machine.board.cpu.setState({ PC: 0x0000, SP: 0x9f00, A: 0xff, F: 0xff, B: 0xff, C: 0xff, D: 0xff, E: 0xff, H: 0xff, L: 0xff });
+    const seen: number[][] = [];
+    machine.runStopping([machine.symbol('_kmain')], () => {
+      seen.push(machine.peek(start - 1, end - start + 2));
+    });
+    expect(seen).toEqual([[0xa5, ...new Array<number>(end - start).fill(0), 0xa5]]);
+  });
+
   it('起動のときに Break を消し、先に打たれた文字は残す（docs/bios.md の 3 章）', () => {
     const machine = new LrexMachine({
       beforeBoot: (board) => {
@@ -187,6 +202,24 @@ describe('テストの土台（docs/architecture.md の 6.1）', () => {
   });
 });
 
+describe('コンソールの受信（docs/bios.md の 3 章）', () => {
+  // LrexMachine は、受信が空の間、bios_console_rx_ready の入口で止まる。「まだ無い」の答えは、直接呼んで確かめる
+  it('bios_console_rx_ready は、受信が空なら 0、文字があれば 1（Break や送信の状態に左右されない）', () => {
+    const machine = new LrexMachine();
+    const ready = () => (machine.call('_bios_console_rx_ready').a);
+    expect(ready()).toBe(0);
+    machine.board.uart.receive([0x61]);
+    expect(ready()).toBe(1);
+    expect(machine.call('_bios_console_getc').a).toBe(0x61);
+    expect(ready()).toBe(0);
+    machine.board.uart.sendBreak(); // Break のフラグと、文字 0x03
+    expect(machine.call('_bios_console_break').a).toBe(1);
+    machine.call('_bios_console_cancel');
+    expect(ready()).toBe(0);
+    expect(machine.call('_bios_console_break').a).toBe(0);
+  });
+});
+
 describe('予期しない RST（docs/architecture.md の AD-04）', () => {
   it('RST 38h を実行すると、番地を表示して止まる', () => {
     const machine = new LrexMachine();
@@ -195,6 +228,17 @@ describe('予期しない RST（docs/architecture.md の AD-04）', () => {
     const result = machine.run();
     expect(result.halted).toBe(true);
     expect(lf(result.text)).toBe('\nunexpected rst at 0x0100\n');
+  });
+
+  it('番地の 16 進の 4 桁を、上の桁から出す（数字と A〜F、終わりは NUL まで）', () => {
+    for (const [address, digits] of [[0x1A2F, '1A2F'], [0x7E9D, '7E9D'], [0x0B40, '0B40']] as const) {
+      const machine = new LrexMachine();
+      machine.board.memory.load(address, [0xDF]); // RST 18h
+      machine.board.cpu.setState({ PC: address, SP: 0x9F00 });
+      const result = machine.run();
+      expect(result.halted).toBe(true);
+      expect(lf(result.text)).toBe(`\nunexpected rst at 0x${digits}\n`);
+    }
   });
 
   it('スタックが壊れていても、表示して止まる', () => {

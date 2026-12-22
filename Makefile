@@ -11,6 +11,7 @@
 #   make test-apps  確認用のアプリ（build/test-apps/*.lrx。tests/z80/apps/ から。npm test の前に作る）
 #   make check      大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定を検査する（Node が要る）
 #   make test-host  共通の部分と libc の C を、ホストの C コンパイラで組み立てて試す（SDCC は要らない）
+#   make test-host-san  同じテストを、メモリの誤りなどを見つける検査（ASan・UBSan）を付けて動かす
 #   make link       Z80-Lens の作業コピーへのリンク（external/z80-lens）を作る。npm test の前に要る
 #   make dist       配布物（build/dist/。OS のイメージ・記号の一覧・初期 FS・LICENSE・manifest.json）。コミットしてから、
 #                   単独で動かす。HEAD のツリーを一時のディレクトリで作り直す（SDCC と Node は PATH から探す）
@@ -39,7 +40,7 @@ VERSION := $(shell cat VERSION)
 # docs/architecture.md の AD-35）。SDCC_REQUIRED は、コマンドの行と環境の変数で変えられない（override。make dist が
 # マニフェストに書く版を、中の make all が確かめた版と同じに保つ。Codex D1-M01。tools/manifest.ts の定数と同じ値）。
 override SDCC_REQUIRED := 4.6.0
-NO_SDCC_GOALS := clean link test-host check-common check-warnings check-loops dist
+NO_SDCC_GOALS := clean link test-host test-host-san check-common check-warnings check-loops dist
 ifneq ($(filter-out $(NO_SDCC_GOALS),$(or $(MAKECMDGOALS),all)),)
 SDCC_VERSION := $(shell $(SDCC) --version 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) .*/\1/p' | head -1)
 ifneq ($(SDCC_VERSION),$(SDCC_REQUIRED))
@@ -78,7 +79,7 @@ OS_C_OBJS   := $(BOARD_C:%.c=$(OBJ)/%.rel) $(COMMON_C:%.c=$(OBJ)/%.rel)
 KERNEL_OBJS := $(OS_ASM_OBJS) $(OS_C_OBJS)
 
 .DELETE_ON_ERROR:
-.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings check-loops test-host link dist clean FORCE
+.PHONY: all kernel libc apps rootfs test-apps check check-size check-common check-warnings check-loops test-host test-host-san link dist clean FORCE
 
 all: kernel apps rootfs
 
@@ -325,11 +326,12 @@ HOST_SRC_tty   := kernel/tty.c kernel/klib.c
 HOST_SRC_error := kernel/error.c
 HOST_SRC_parse := shell/parse.c
 HOST_SRC_shell := $(COMMON_C)
+HOST_SRC_random := $(COMMON_C)
 HOST_SRC_bios  :=
 HOST_SRC_fs    := fs/path.c kernel/fd.c kernel/device.c kernel/tty.c kernel/klib.c
 HOST_SRC_syscall := kernel/syscall.c $(HOST_SRC_fs)
 HOST_SRC_program := kernel/program.c $(HOST_SRC_fs)
-HOST_NAMES     := tty error parse shell bios fs syscall program
+HOST_NAMES     := tty error parse shell bios fs syscall program random
 HOST_TESTS     := $(HOST_NAMES:%=$(BUILD)/host/test_%) $(BUILD)/host/test_libc
 
 # どのテストも、組み立てたときの入力の一覧を $(INPUTS)/host/ に書き、違えば組み立て直す（上の INPUTS）。
@@ -363,6 +365,13 @@ $(BUILD)/host/test_libc: $(HOST_LIBC_IN) $(call STALE,$(INPUTS)/host/test_libc.l
 
 test-host: $(HOST_TESTS)
 	@for t in $(HOST_TESTS); do "$$t" || exit 1; done
+
+# 同じテストを、ASan（配列の外の読み書きなど）と UBSan（C の決まりに無い動き）を付けて動かす（AD-39）。
+# 成果物は $(BUILD)/san/ に分ける。誤りを見つけたテストは、その場で 0 以外で終わる。
+SAN_CFLAGS := -g -fsanitize=address,undefined -fno-sanitize-recover=all
+
+test-host-san:
+	@$(MAKE) test-host BUILD='$(BUILD)/san' HOST_CFLAGS='$(HOST_CFLAGS) $(SAN_CFLAGS)'
 
 # ---- Z80-Lens への参照（要件 REL-03）----
 # 既定はリポジトリの隣の作業コピー。テストが使う層（Z80_LENS_LAYERS）が、z80-lens.ref（固定するコミット）と

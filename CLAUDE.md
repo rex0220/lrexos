@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 6（v1.0.0）の Step 1**（2026-12-22 に着手。Phase 1〜5a は、タグ `v0.1.0`〜`v0.5.0`）。機能は足さず、見つけた誤りだけを直す。進め方は `docs/architecture.md` の AD-37: ①要件 TST-02 とテストの対応表と、足りないテスト → ②変異テストと異常系 → ③測定 → ④開発ガイド → ⑤Codex の最終レビュー → ⑥v1.0.0 の版と文書、Z80-Lens への試しの取り込み → ⑦公開と、Z80-Lens v2.2.0 での取り込み。今までの Phase の経過は、`docs/architecture.md` の 10 章・付録 B・変更履歴にある。段階が進んだら、この行を直す（短く保つ）。
+- **今の段階: Phase 6（v1.0.0）の Step 2**（2026-12-22 に着手。Phase 1〜5a は、タグ `v0.1.0`〜`v0.5.0`）。機能は足さず、見つけた誤りだけを直す。進め方は `docs/architecture.md` の AD-37: ①要件 TST-02 とテストの対応表と、足りないテスト → ②変異テストと異常系 → ③測定 → ④開発ガイド → ⑤Codex の最終レビュー → ⑥v1.0.0 の版と文書、Z80-Lens への試しの取り込み → ⑦公開と、Z80-Lens v2.2.0 での取り込み。今までの Phase の経過は、`docs/architecture.md` の 10 章・付録 B・変更履歴にある。段階が進んだら、この行を直す（短く保つ）。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -14,7 +14,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | 文書 | 決めること | ID |
 |---|---|---|
 | `docs/requirements.md` | **要件の正本**。v1.0.0 のスコープ（2 章） | `SH-03` など |
-| `docs/architecture.md` | 全体の設計、メモリの配置、流れ、Z80-Lens への要求、Phase 0 の検証とレビューの記録（付録 A・B）、各 Phase の大きさとスタックの実測（付録 C）、要件 TST-02 とテストの対応表（付録 D） | `AD-`・`Z-` |
+| `docs/architecture.md` | 全体の設計、メモリの配置、流れ、Z80-Lens への要求、Phase 0 の検証とレビューの記録（付録 A・B）、各 Phase の大きさとスタックの実測（付録 C）、要件 TST-02 とテストの対応表（付録 D）、変異テストの記録（付録 E） | `AD-`・`Z-` |
 | `docs/hostfs-protocol.md` | HostFS のポートとコマンド、FS イメージ（JSON） | `HP-` |
 | `docs/bios.md` | BIOS の API | `BD-` |
 | `docs/abi-z80.md` | Z80 の ABI v1、SDCC の補助関数、警告 | `AB-` |
@@ -96,6 +96,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | `make test-apps` | 確認用のアプリ（`tests/z80/apps/`）を `build/test-apps/*.lrx` に作る。`all` には含めない |
 | `make check` | 大きさと配置、共通の部分と libc の C（SDCC の拡張と include）、警告の設定、SDCC が誤ったコードを出す `for` の形（AB-09）を検査する |
 | `make test-host` | ホストの C のテスト（共通の部分と libc の C を、テスト用の BIOS と `lrx_syscall` で確かめる。SDCC は要らない） |
+| `make test-host-san` | 同じテストを、メモリの誤りなどを見つける検査（ASan・UBSan）を付けて動かす（SDCC は要らない） |
 | `make dist` | 配布物（`build/dist/`。OS のイメージ・記号の一覧・初期 FS・`LICENSE`・`manifest.json`）を、HEAD のツリーから一時のディレクトリで作り直す（`docs/architecture.md` AD-35）。コミットしてから、単独で動かす。コミットしていない変更があれば失敗する |
 | `npm install`（初めの 1 回） | テストの道具（Vitest・TypeScript）を入れる |
 | `npm test` | Z80 の実行テストと、道具・ビルドのテスト。先に `make all test-apps link` を行う（`link` は `external/z80-lens` を作る。既定は隣の `../z80-lens`）。スタックの実測を `build/stack.txt` に書く |

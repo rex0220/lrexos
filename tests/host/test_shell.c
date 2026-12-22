@@ -1824,6 +1824,14 @@ TEST(echo_stops_at_the_first_write_error)
     CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_WRITE), 3);
     CHECK_INT(k_close(1), 0);
     CHECK_FILE("/out", "ab ");
+    /* 引数の間の空白で失敗しても、同じ（空きが 2 バイト） */
+    prepare();
+    file_to_fd(1, "/out");
+    bios_test_fs_set_capacity(3 + 2);
+    CHECK_INT(builtin("echo ab cd"), -ENOSPC);
+    CHECK_INT(bios_test_fs_calls(BIOS_TEST_FS_WRITE), 2);
+    CHECK_INT(k_close(1), 0);
+    CHECK_FILE("/out", "ab");
 }
 
 TEST(a_short_write_then_an_error)

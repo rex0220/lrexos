@@ -672,7 +672,9 @@ TEST(led_numbers_split_over_writes)
 TEST(led_error_lines)
 {
     static const char *const lines[] = {
-        "256\n", "2550\n", "99999\n", "x\n", "-1\n", "+1\n", " 1\n", "1 \n", "1\r\n", "1x\n", "\r\n", "\t\n",
+        "256\n", "259\n", "260\n", "269\n", "300\n", "2550\n", /* 26 の後の数字は、足す前に誤りになる */
+        ":\n", "1:\n", "/\n",                               /* 数字の両隣の文字 */
+        "99999\n", "x\n", "-1\n", "+1\n", " 1\n", "1 \n", "1\r\n", "1x\n", "\r\n", "\t\n",
     };
     size_t i;
 
@@ -1052,6 +1054,27 @@ TEST(directories)
     CHECK_INT(bios_test_fs_open_handles(), 0);
 }
 
+/* 空いている最小の FD は 0 のこともある（docs/syscall.md の 3.2 の「FD は 0〜7」。open と opendir の成功の値） */
+TEST(fd_0_is_a_normal_fd)
+{
+    lrx_dirent_t ent;
+
+    start();
+    bios_test_fs_put("/f", "x", 1);
+    CHECK_INT(k_close(0), 0);
+    CHECK_INT(k_opendir("/"), 0);
+    CHECK_INT(k_readdir(0, &ent), 1);
+    CHECK(strcmp(ent.name, "dev") == 0);
+    CHECK_INT(k_closedir(0), 0);
+    CHECK_INT(k_opendir("/dev"), 0);
+    CHECK_INT(k_readdir(0, &ent), 1);
+    CHECK(strcmp(ent.name, "dip") == 0);
+    CHECK_INT(k_closedir(0), 0);
+    CHECK_INT(k_open("/f", O_READ), 0);
+    CHECK_INT(k_close(0), 0);
+    CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
 /* ---- SC-17: close と closedir は、下の層のエラーでも FD を空ける ---- */
 
 TEST(close_frees_fd)
@@ -1217,6 +1240,7 @@ int main(void)
     RUN(file_round_trip);
     RUN(file_short_io);
     RUN(directories);
+    RUN(fd_0_is_a_normal_fd);
     RUN(close_frees_fd);
     RUN(leftover_handles_after_a_failed_close);
     RUN(failed_append_keeps_the_position);

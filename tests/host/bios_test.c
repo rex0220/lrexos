@@ -16,7 +16,7 @@
 
 #include "../../kernel/kernel.h"
 
-#define OUTPUT_MAX 8192
+#define OUTPUT_MAX 65536 /* 1 回の write の上限（32,767 バイト）が、どれも LF（CR LF になる）でも入る */
 #define FIFO_MAX   1024
 #define CHUNK_MAX  64
 

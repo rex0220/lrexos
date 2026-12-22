@@ -509,7 +509,11 @@ export class VersionOnlyHostFs implements IODevice {
   private status = 0x00;
   private argument = 0;
 
-  constructor(private readonly version: number) {}
+  /** failing のコマンドは、STATUS を ERROR（0x01）にする（ARGUMENT には、答えるはずだった値が残る）。後から変えられる。 */
+  constructor(
+    private readonly version: number,
+    public failing?: number,
+  ) {}
 
   read(port: number): number {
     switch (port) {
@@ -529,7 +533,7 @@ export class VersionOnlyHostFs implements IODevice {
       return;
     }
     this.commands.push(value);
-    this.status = 0x00;
+    this.status = value === this.failing ? 0x01 : 0x00;
     this.argument = value === 0x02 ? this.version : 0;
   }
 }

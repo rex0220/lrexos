@@ -83,8 +83,9 @@ describe('入口と、アプリの始まりと終わり（abi-z80.md の 5・6 �
     machine.poke(DATA, ascii('ok\n'));
     machine.poke(BLOCK, sysargs(SYS.WRITE, 1, DATA, 3));
     machine.poke(CODE, code(rst08, ret));
-    const result = machine.call(CODE, { hl: BLOCK });
-    expect(result.value).toBe(-errno('ENOSYS'));
+    for (const a of [0x00, 0xff]) { // A に残っている値によらない
+      expect(machine.call(CODE, { a, hl: BLOCK }).value).toBe(-errno('ENOSYS'));
+    }
     expect(word(machine, machine.symbol('_kernel_sp'))).toBe(0);
     // OS は入力を待ち続けている
     expect(machine.line('pwd')).toBe('pwd\n/\nlrex:/$ ');

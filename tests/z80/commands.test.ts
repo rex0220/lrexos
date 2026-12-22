@@ -796,6 +796,14 @@ describe('パイプ（要件 SH-07、TST-02 の 11。docs/architecture.md の AD
       expect(machine.fs?.handles()).toEqual([]);
     });
 
+    it('行を決めてから最初の段までに届いた Break は、最初の段を止めない（確かめるのは段と段の間）', () => {
+      const fs = pipes();
+      const machine = boot(fs);
+      const hooks = breakAt(machine, machine.symbol('_k_fd_save'));
+      expect(runWithStatus(machine, 'echo a', hooks)).toEqual({ output: `a\n${PROMPT}^C\n${PROMPT}`, status: undefined });
+      expect(machine.line('pwd')).toBe(`pwd\n/\n${PROMPT}`);
+    });
+
     it('最後の段の後に残った Break は、次の行の入力が扱う', () => {
       const fs = pipes();
       const machine = boot(fs);
@@ -1058,6 +1066,17 @@ describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09�
       expect(fds).toEqual(closed);
       expect(text(fs, '/home/b')).toBe('apple\n'); // 書いた分は残る
       expect(machine.fs?.handles()).toEqual([]); // 閉じなかった FD は、OS の後始末が閉じる
+    });
+
+    it('写す途中で元の read が失敗したら、その文を出して 1 で終わる。先には、それまでに書いた分が残る', () => {
+      const data = Uint8Array.from({ length: 700 }, (_, index) => (index * 5) & 0xff);
+      const fs = seven({ '/home/a': data });
+      const machine = boot(fs);
+      const reads = failAt(machine, cp, '_read', 2, EIO);
+      expect(runWithStatus(machine, 'cp /home/a /home/b', reads.hooks)).toEqual({ output: `cp: I/O error\n${PROMPT}`, status: 1 });
+      expect(readFile(fs, '/home/b')).toEqual(data.slice(0, 512));
+      expect(readFile(fs, '/home/a')).toEqual(data);
+      expect(machine.fs?.handles()).toEqual([]);
     });
 
     it('Ctrl-C で終えても、先の名前は無くならない（先の open の前なら元のまま、直後なら空、一部を書いた後なら書けた分）', () => {

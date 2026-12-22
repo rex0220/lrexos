@@ -420,14 +420,14 @@ TEST(block_overlaps_the_result)
 TEST(results_in_abi_layout)
 {
     static char    name[LRX_NAME_MAX + 1];
-    static uint8_t big[65600];
+    static uint8_t big[BIOS_TEST_FS_FILE_MAX]; /* 大きさの 4 バイトの、下の 3 つがどれも 0 でない */
     start();
-    /* stat: 大きさの 4 バイトの順（65,600 = 0x00010040）、奇数の番地、後ろの 3 バイトは変えない */
+    /* stat: 大きさの 4 バイトの順（66,112 = 0x00010240）、奇数の番地、後ろの 3 バイトは変えない */
     bios_test_fs_put("/big", big, sizeof big);
     poke_text(TEXT, "/big");
     fill(0x0601, 0xAA, 8);
     CHECK_INT(sys(LRX_SYS_STAT, TEXT, 0x0601, 0), 0);
-    CHECK_MEMORY(0x0601, "\x01\x40\x00\x01\x00\xAA\xAA\xAA");
+    CHECK_MEMORY(0x0601, "\x01\x40\x02\x01\x00\xAA\xAA\xAA");
     /* ルート（カーネルが答える）と、領域の終わりちょうど */
     poke_text(TEXT, "/");
     fill(0x9FFB, 0xAA, 5);
@@ -476,7 +476,7 @@ TEST(results_in_abi_layout)
     CHECK_INT(sys(LRX_SYS_OPENDIR, TEXT, 0, 0), 3);
     fill(0x0701, 0xAA, LRX_DIRENT_SIZE);
     CHECK_INT(sys(LRX_SYS_READDIR, 3, 0x0701, 0), 1);
-    CHECK_MEMORY(0x0701, "\x01\x40\x00\x01\x00" "big\0\xAA");
+    CHECK_MEMORY(0x0701, "\x01\x40\x02\x01\x00" "big\0\xAA");
     CHECK_INT(sys(LRX_SYS_CLOSEDIR, 3, 0, 0), 0);
     /* uname: 奇数の番地と、領域の終わりの 1 つ手前まで */
     fill(0x9FCF, 0xAA, LRX_UTSNAME_SIZE + 1);
@@ -484,6 +484,53 @@ TEST(results_in_abi_layout)
     CHECK_MEMORY(0x9FCF, "LrexOS\0");
     CHECK_INT(*K_APP_PTR(0x9FFF), 0xAA);
     CHECK_INT(bios_test_fs_open_handles(), 0);
+}
+
+/*
+ * どのシステムコールも、アプリの領域のうち、結果の範囲のほかを変えない（3 章）。結果を返さない close・unlink・mkdir・
+ * opendir・closedir・open・write では、アプリの領域の全体が変わらない。
+ */
+static int16_t sys_writing(uint8_t number, uint16_t a0, uint16_t a1, uint16_t a2, uint16_t from, size_t length)
+{
+    static uint8_t before[K_APP_END - K_APP_START];
+    int16_t        result;
+
+    block_at(BLOCK, number, a0, a1, a2);
+    memcpy(before, app_area, sizeof before);
+    result = syscall_dispatch(BLOCK);
+    if (length != 0) {
+        memcpy(before + (from - K_APP_START), K_APP_PTR(from), length); /* 結果の範囲は、比べない */
+    }
+    CHECK(memcmp(before, app_area, sizeof before) == 0);
+    return result;
+}
+
+TEST(only_the_result_range_is_written)
+{
+    const uint16_t out = 0x0701;
+
+    start();
+    fill_pattern(K_APP_START, K_APP_END - K_APP_START);
+    poke_text(TEXT, "/d");
+    CHECK_INT(sys_writing(LRX_SYS_MKDIR, TEXT, 0, 0, 0, 0), 0);
+    CHECK_INT(sys_writing(LRX_SYS_OPENDIR, TEXT, 0, 0, 0, 0), 3);
+    CHECK_INT(sys_writing(LRX_SYS_READDIR, 3, out, 0, 0, 0), 0);
+    CHECK_INT(sys_writing(LRX_SYS_CLOSEDIR, 3, 0, 0, 0, 0), 0);
+    poke_text(TEXT, "/d/f");
+    CHECK_INT(sys_writing(LRX_SYS_OPEN, TEXT, O_WRITE | O_CREATE, 0, 0, 0), 3);
+    CHECK_INT(sys_writing(LRX_SYS_WRITE, 3, out, 9, 0, 0), 9);
+    CHECK_INT(sys_writing(LRX_SYS_CLOSE, 3, 0, 0, 0, 0), 0);
+    CHECK_INT(sys_writing(LRX_SYS_STAT, TEXT, out, 0, out, 5), 0);
+    CHECK_INT(sys_writing(LRX_SYS_OPEN, TEXT, O_READ, 0, 0, 0), 3);
+    CHECK_INT(sys_writing(LRX_SYS_READ, 3, out, 20, out, 9), 9);
+    CHECK_INT(sys_writing(LRX_SYS_CLOSE, 3, 0, 0, 0, 0), 0);
+    poke_text(TEXT, "/d");
+    CHECK_INT(sys_writing(LRX_SYS_OPENDIR, TEXT, 0, 0, 0, 0), 3);
+    CHECK_INT(sys_writing(LRX_SYS_READDIR, 3, out, 0, out, 5 + 2), 1); /* 名前 "f" と NUL まで */
+    CHECK_INT(sys_writing(LRX_SYS_CLOSEDIR, 3, 0, 0, 0, 0), 0);
+    poke_text(TEXT, "/d/f");
+    CHECK_INT(sys_writing(LRX_SYS_UNLINK, TEXT, 0, 0, 0, 0), 0);
+    CHECK_INT(sys_writing(LRX_SYS_UNAME, out, 0, 0, out, LRX_UTSNAME_SIZE), 0);
 }
 
 /* ---- 終わり方（3.1、SC-05、abi-z80.md の 4.2）---- */
@@ -762,6 +809,7 @@ int main(void)
     RUN(reaches_the_kernel);
     RUN(block_overlaps_the_result);
     RUN(results_in_abi_layout);
+    RUN(only_the_result_range_is_written);
     RUN(exit_codes);
     RUN(break_at_the_entry);
     RUN(break_discards_input);

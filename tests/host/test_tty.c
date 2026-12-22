@@ -37,6 +37,24 @@ static int read_line(void)
     }
 }
 
+/* 予期しない RST の番地の表示（AD-04）に使う。4 桁と NUL だけを書く */
+TEST(format_hex16)
+{
+    static const struct {
+        uint16_t    value;
+        const char *text;
+    } cases[] = {{0x0000, "0000"}, {0x1A2F, "1A2F"}, {0x9FFF, "9FFF"}, {0xB0C4, "B0C4"}, {0xFFFF, "FFFF"}};
+    size_t i;
+    char   text[6];
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        memset(text, '#', sizeof text);
+        k_format_hex16(cases[i].value, text);
+        CHECK(memcmp(text, cases[i].text, 5) == 0);
+        CHECK_INT(text[5], '#');
+    }
+}
+
 static int read_bytes(uint16_t len)
 {
     switch (setjmp(bios_test_return)) {
@@ -476,6 +494,7 @@ TEST(test_bios_records_led_and_returns_dip)
 
 int main(void)
 {
+    RUN(format_hex16);
     RUN(write_adds_cr_before_lf);
     RUN(write_keeps_other_bytes);
     RUN(puts_writes_a_string);

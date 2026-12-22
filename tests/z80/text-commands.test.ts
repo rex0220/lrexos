@@ -171,6 +171,36 @@ describe('grep（SC-25、SC-24。要件 8.2、CMD-03）', () => {
     expect(readFile(fs, '/home/out')).toEqual(latin1('a\0b\nab\n\0\n'));
   });
 
+  it('LF で終わらない最後の行は、1 文字でも調べ、前の行より短くても LF を付ける', () => {
+    const machine = bootHome(fsWith({ '/home/one': bytes('b\na'), '/home/short': bytes('longer\nab') }));
+    expect(runWithStatus(machine, 'grep a one')).toEqual({ output: `a\n${HOME}`, status: 0 });
+    expect(runWithStatus(machine, 'grep a short')).toEqual({ output: `ab\n${HOME}`, status: 0 });
+  });
+
+  it('ファイルの引数が無ければ、tty を Ctrl-D（EOF）まで 1 回だけ読む。FD 0 は閉じない', () => {
+    const machine = bootHome(fsWith());
+    const closes = recordHl(machine, grep, '_close');
+    expect(send(machine, 'grep an\r', closes.hooks)).toEqual({ output: 'grep an\n', status: undefined });
+    expect(send(machine, 'banana\r', closes.hooks)).toEqual({ output: 'banana\nbanana\n', status: undefined });
+    expect(send(machine, 'cherry\r', closes.hooks)).toEqual({ output: 'cherry\n', status: undefined });
+    expect(send(machine, '\x04', closes.hooks)).toEqual({ output: HOME, status: 0 });
+    expect(closes.values).toEqual([]);
+  });
+
+  it('入力の close が失敗したら、その文を出して続け、2 で終わる。出力のエラーの後は閉じない', () => {
+    const machine = bootHome(fsWith({ '/home/x': bytes('a\n'), '/home/y': bytes('a\n') }));
+    const single = failAt(machine, grep, '_close', 1, EIO);
+    expect(runWithStatus(machine, 'grep a x', single.hooks)).toEqual({ output: `a\ngrep: I/O error\n${HOME}`, status: 2 });
+    expect(single.seen.count).toBe(1);
+    const first = failAt(machine, grep, '_close', 1, EIO);
+    expect(runWithStatus(machine, 'grep a x y', first.hooks)).toEqual({ output: `x:a\ngrep: I/O error\ny:a\n${HOME}`, status: 2 });
+    expect(first.seen.count).toBe(2);
+    const closes = recordHl(machine, grep, '_close');
+    expect(runWithStatus(machine, 'grep a x > /dev/led', closes.hooks)).toEqual({ output: `grep: Invalid argument\n${HOME}`, status: 2 });
+    expect(closes.values).toEqual([]); // 開いたままの FD は、OS の後始末が閉じる
+    expect(machine.fs?.handles()).toEqual([]);
+  });
+
   it('ファイルが 2 つ以上なら「名前:」を付ける（打たれたまま）。標準入力には付けない', () => {
     const machine = bootHome(fsWith({ '/home/a': bytes(FRUIT), '/home/b': bytes('banana\n\nAPPLE\n') }));
     expect(runWithStatus(machine, 'grep an a ./b')).toEqual({ output: `a:Banana\n./b:banana\n${HOME}`, status: 0 });
@@ -316,6 +346,18 @@ describe('wc（SC-26。要件 8.2、FS-05）', () => {
     expect(runWithStatus(machine, 'cat a b | wc')).toEqual({ output: `${row(1, 2, 13)}${HOME}`, status: 0 });
   });
 
+  it('read が 1 バイトずつ返しても同じ。標準入力は tty の Ctrl-D（EOF）まで数え、FD 0 は閉じない', () => {
+    const machine = bootHome(fsWith({ '/home/t': bytes('a b\nc') }));
+    const device = readDevice(machine, wc, { chunk: 1 });
+    expect(runWithStatus(machine, 'wc t', device.hooks)).toEqual({ output: `${row(1, 3, 5, 't')}${HOME}`, status: 0 });
+    expect(device.seen.reads).toBe(6);
+    const closes = recordHl(machine, wc, '_close');
+    expect(send(machine, 'wc\r', closes.hooks)).toEqual({ output: 'wc\n', status: undefined });
+    expect(send(machine, 'one two\r', closes.hooks)).toEqual({ output: 'one two\n', status: undefined });
+    expect(send(machine, '\x04', closes.hooks)).toEqual({ output: `${row(1, 2, 8)}${HOME}`, status: 0 });
+    expect(closes.values).toEqual([]);
+  });
+
   it('7 桁の数は幅のまま出す（1 MiB のファイル。要件 FS-05 の上限）', () => {
     const big = new Uint8Array(1024 * 1024).fill(0x61);
     big[100] = 0x0a;
@@ -393,6 +435,13 @@ describe('head（SC-27、SC-24。要件 8.2、DEV-02）', () => {
     expect(runWithStatus(machine, 'head -n 32767 f')).toEqual({ output: `${NUMBERS}${HOME}`, status: 0 });
     expect(runWithStatus(machine, 'head -n 0 missing')).toEqual({ output: `head: No such file or directory\n${HOME}`, status: 1 });
     expect(machine.fs?.handles()).toEqual([]);
+  });
+
+  it('read が 1 バイトずつ返しても、行数に届くまで読む', () => {
+    const machine = bootHome(fsWith({ '/home/f': bytes(NUMBERS) }));
+    const device = readDevice(machine, head, { chunk: 1 });
+    expect(runWithStatus(machine, 'head -n 2 f', device.hooks)).toEqual({ output: `1\n2\n${HOME}`, status: 0 });
+    expect(device.seen.reads).toBe(4);
   });
 
   it('-n 32767 は、32,767 行で止まる。1 KiB を超える行と、LF で終わらない最後の行は、そのまま出る', () => {
@@ -549,6 +598,12 @@ describe('hexdump（SC-28。要件 8.2）', () => {
     const closes = failAt(machine, hexdump, '_close', 1, EIO);
     expect(runWithStatus(machine, 'hexdump a c', closes.hooks)).toEqual({
       output: `${dump(a)}hexdump: I/O error\n${HOME}`,
+      status: 1,
+    });
+    // 1 回だけの出力のエラーの後は、もう書けても、何も出さない（SC-21）
+    const writes = failAt(machine, hexdump, '_lrx_write_all', 1, ENOSPC);
+    expect(runWithStatus(machine, 'hexdump a c', writes.hooks)).toEqual({
+      output: `hexdump: No space left on device\n${HOME}`,
       status: 1,
     });
     // 入力のエラー（missing）の後に、持ち越した 3 バイトの行を出すのが失敗する（/dev/led は数でない行が EINVAL）:

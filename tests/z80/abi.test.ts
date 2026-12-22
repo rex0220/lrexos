@@ -80,6 +80,30 @@ describe('入口（docs/abi-z80.md の 4.1・4.3。要件 EXE-04）', () => {
     expect(abi.symbol('l__INITIALIZER')).toBeGreaterThan(0);
   });
 
+  it('program_start と crt0 は、渡すと決めていないレジスタに残っている値によらない', () => {
+    // 初期値つきの変数が無く、ほかの変数はあるアプリ（写す長さが 0 なのに写すと、変数もコードも壊れる）
+    expect(arith.symbol('l__INITIALIZER')).toBe(0);
+    expect(arith.symbol('s__INITIALIZED')).toBeGreaterThan(arith.symbol('s__INITIALIZER'));
+    const machine = boot();
+    const seen: { hl: number; de: number; sp: number }[] = [];
+    const start = machine.symbol('_program_start');
+    const entry = arith.symbol('_start');
+    const output = runWithStops(machine, 'arith a b', [start, entry, arith.symbol('_main')], (pc) => {
+      const state = machine.board.cpu.getState();
+      if (pc === start) {
+        // 引数は HL だけ。IX は、呼んだ側の値として保つので変えない
+        machine.board.cpu.setState({ A: 0xa5, F: 0xff, B: 0xa5, C: 0xa5, D: 0xa5, E: 0xa5, IY: 0xa5a5 });
+      } else if (pc === entry) {
+        machine.board.cpu.setState({ A: 0xa5, F: 0xff, B: 0xa5, C: 0xa5, IX: 0xa5a5, IY: 0xa5a5 });
+      } else {
+        seen.push({ hl: (state.H << 8) | state.L, de: (state.D << 8) | state.E, sp: state.SP });
+      }
+    });
+    expect(seen).toEqual([{ hl: 3, de: 0x9f00, sp: 0x9efe }]);
+    expect(output).toBe(PROMPT);
+    expect(machine.peek(arith.symbol('_res_done'), 1)).toEqual([1]);
+  });
+
   it('main が受け取った argc・argv: argv[0] は打った名前、argv[argc] は NULL', () => {
     const machine = boot();
     expect(run(machine, '/bin/abi a "b c" \'\'')).toBe(PROMPT);
@@ -183,6 +207,33 @@ describe('構造体の代入と関数のポインタ（___memcpy・___sdcc_call_
     expect(run(machine, 'abi')).toBe(PROMPT);
     expect(machine.peek(abi.symbol('_rec_struct_copy'), 1)).toEqual([1]);
     expect(u16(machine, abi.symbol('_rec_indirect'))).toBe(42);
+  });
+
+  // OS（arch/z80/helpers.s）とアプリ（libc/arch/z80/）は、同じ約束の補助関数を別々に持つ。今の OS の C は、どちらも
+  // 呼ばないので、直接呼んで確かめる
+  it.each(['OS', 'アプリ'])('%s の ___memcpy を直接呼ぶ: 長さ 0・1・255・256・257。A に残っている値によらず、ちょうどその長さを写す', (owner) => {
+    const machine = boot();
+    run(machine, 'abi'); // アプリの補助関数は、終わった後もアプリの領域に残る
+    const entry = owner === 'OS' ? machine.symbol('___memcpy') : abi.symbol('___memcpy');
+    const from = Uint8Array.from({ length: 300 }, (_, index) => (index * 7 + 1) & 0xff);
+    for (const length of [0, 1, 255, 256, 257]) {
+      for (const a of [0x00, 0xff]) {
+        machine.poke(0x5000, from);
+        machine.poke(0x6000, new Array<number>(300).fill(GUARD));
+        const result = machine.call(entry, { a, hl: 0x6000, de: 0x5000, stack: [[length & 0xff, length >> 8]] });
+        expect(result.de).toBe(0x6000);
+        expect(machine.peek(0x6000, 300)).toEqual([...from.slice(0, length), ...new Array<number>(300 - length).fill(GUARD)]);
+      }
+    }
+  });
+
+  it.each(['OS', 'アプリ'])('%s の ___sdcc_call_iy は、IY の番地へ、引数のレジスタを変えずに飛ぶ', (owner) => {
+    const machine = boot();
+    run(machine, 'abi');
+    const entry = owner === 'OS' ? machine.symbol('___sdcc_call_iy') : abi.symbol('___sdcc_call_iy');
+    machine.poke(0x5000, [0xfd, 0x21, 0x00, 0x51, 0xc3, entry & 0xff, entry >> 8]); // LD IY,0x5100 / JP ___sdcc_call_iy
+    machine.poke(0x5100, [0x19, 0xeb, 0xc9]); // ADD HL,DE / EX DE,HL / RET
+    expect(machine.call(0x5000, { hl: 0x1234, de: 0x0101 }).de).toBe(0x1335);
   });
 });
 

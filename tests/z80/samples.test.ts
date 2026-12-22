@@ -29,6 +29,7 @@ const MAX_SILENCE = 2_000_000;
 /** Ctrl-C で終わったときの、終了の値（SC-16）。 */
 const EINTR = -4;
 const EIO = -5;
+const ENOSPC = -28;
 const MEMO = '/home/memo.txt';
 const LED_TEXT = 'Counting on the LEDs. Press Ctrl-C to stop.\n';
 const GUESS_TEXT =
@@ -355,6 +356,26 @@ describe('guess（SC-36。要件 8.3）', () => {
       status: 1,
     });
     expect(third.seen.count).toBe(3);
+    expectNothingOpen(machine);
+  });
+
+  it('どの write が失敗しても、その場で文を出して 1 で終わる（SC-34。続きを出さない）', () => {
+    const machine = boot({ '/home/answers': bytes('y\n'.repeat(8)) });
+    const all = failAt(machine, guess, '_lrx_write_all', 0, 0);
+    const right = runWithStatus(machine, 'guess < /home/answers', all.hooks);
+    expect(right.status).toBe(0);
+    expect(all.seen.count).toBe(1 + 8 * 4 + 1 + 3); // 紹介の文、質問ごとの LED と 3 つの文、最後の LED と 3 つの文
+    let shown = -1;
+    for (let fail = 1; fail <= all.seen.count; fail++) {
+      const { output, status } = runWithStatus(machine, 'guess < /home/answers', failAt(machine, guess, '_lrx_write_all', fail, ENOSPC).hooks);
+      const message = `guess: No space left on device\n${PROMPT}`;
+      expect(status, `write ${fail}`).toBe(1);
+      expect(output.endsWith(message), `write ${fail}`).toBe(true);
+      const before = output.slice(0, -message.length);
+      expect(right.output.startsWith(before), `write ${fail}`).toBe(true);
+      expect(before.length, `write ${fail}`).toBeGreaterThanOrEqual(shown); // 失敗が後なら、出した文も同じか長い
+      shown = before.length;
+    }
     expectNothingOpen(machine);
   });
 });

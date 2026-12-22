@@ -67,7 +67,7 @@ void bios_test_set_storage(int16_t status, uint16_t version);
  * 負（既定）なら、どれも -EIO を返す（接続できていない）。
  */
 #define BIOS_TEST_FS_NODES    32   /* ファイルとディレクトリの数（ルートを含む） */
-#define BIOS_TEST_FS_FILE_MAX 65600 /* 1 つのファイルの大きさ（LRX の最大の 32 + 65,535 バイトが入る） */
+#define BIOS_TEST_FS_FILE_MAX 66112 /* 1 つのファイルの大きさ（LRX の最大の 32 + 65,535 バイトが入る。0x00010240） */
 #define BIOS_TEST_FS_HANDLES  16
 
 /* コマンドの番号（呼ばれた回数と、仕掛けで使う） */

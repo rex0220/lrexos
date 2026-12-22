@@ -862,4 +862,16 @@ describe('ホストのテストの置き場所（docs/architecture.md の 5.1）
     expect(run.output).toContain('test_libc:');
     expect(run.output).toContain(' 0 failures');
   });
+
+  it('make test-host-san は、ホストのどの組み立てにも ASan と UBSan を付け、置き場所を分ける（AD-39）', () => {
+    const run = make([`BUILD=${workPath}host-san`, '-n', 'test-host-san']);
+    expect(run.status, run.output).toBe(0);
+    const compiles = run.output.split('\n').filter((line) => line.includes('-std=c99') && line.includes(' -o ')); // 中で呼ぶ make の行を除く
+    expect(compiles.length).toBeGreaterThan(8);
+    for (const line of compiles) {
+      expect(line).toContain('-fsanitize=address,undefined -fno-sanitize-recover=all');
+      expect(line).toMatch(/ -o \S*host-san\/san\/host\//);
+    }
+    expect(compiles.filter((line) => line.includes('tests/host/test_')).length).toBe(10);
+  });
 });

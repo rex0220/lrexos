@@ -1,6 +1,6 @@
 # LrexOS の読み方と変え方
 
-版 0.3（Phase 6 Step 5。Codex の差分のレビューの反映）　2026-12-22
+版 0.4（Phase 6 Step 6。v1.0.0 の版）　2026-12-22
 
 ## 0. この文書について
 
@@ -29,7 +29,7 @@ LrexOS は、64 KiB のメモリだけで動く、1 度に 1 つのアプリを�
 
 ## 2. 読む順
 
-`cat /home/readme.txt` と打ってから、文字が出て次のプロンプトに戻るまでを、順に追います。OS の全体は、C が約 2,500 行、アセンブラが約 270 行です（v0.5.0。コメントを含む）。
+`cat /home/readme.txt` と打ってから、文字が出て次のプロンプトに戻るまでを、順に追います。OS の全体は、C が約 2,500 行、アセンブラが約 270 行です（v1.0.0。コメントを含む）。
 
 ### 2.1 起動からプロンプトまで
 
@@ -171,7 +171,7 @@ grep -E ' _(path_cwd|syscall_dispatch) ' build/lrexos.noi
 
 ```console
 lrex:/$ ver
-LrexOS v0.5.0
+LrexOS v1.0.0
 lrex:/$ ver > /home/version.txt
 lrex:/$ cat /home/version.txt | wc
       1       2      14
@@ -313,3 +313,4 @@ AI の道具で作業するときの決まりは、[CLAUDE.md](../CLAUDE.md) に
 | 0.1 | 2026-12-22 | 初版（Phase 6 Step 4。`architecture.md` の AD-41） |
 | 0.2 | 2026-12-22 | Codex の最終レビュー（`architecture.md` 付録 B.41 の 6D）を反映した。`RST 08h` を実行する所（2.3 の 12）、`ver` を足した後に失敗するガイドのテスト（5.2） |
 | 0.3 | 2026-12-22 | Codex の差分のレビュー（`architecture.md` 付録 B.42）を反映した。マニュアルの節の書き方を、テストが確かめる形にそろえた（5.2） |
+| 0.4 | 2026-12-22 | v1.0.0 の版にした（行の数の版と、`ver` の例の出力） |

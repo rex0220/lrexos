@@ -110,6 +110,7 @@ jobs:
           path: |
             lrexos/build/size.txt
             lrexos/build/stack.txt
+            lrexos/build/time.txt
             lrexos/build/lrexos.ihx
             lrexos/build/lrexos.noi
             lrexos/build/lrexos.map

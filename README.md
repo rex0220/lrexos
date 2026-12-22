@@ -12,7 +12,7 @@ The goal is not Linux or POSIX compatibility, but an OS small enough to read, ru
 > C programs built separately from the OS (LRX files, linked with a small libc) run through system calls: the initial file system holds the external commands `hello`, `ls`, `cat`, `cp`, `rm`, `mkdir`, `uname`, `grep`, `wc`, `head` and `hexdump` in `/bin`, and the shell looks commands up there.
 > `/bin` also has four small sample programs to try and to read: `led` (count on the LEDs), `guess` (find your number in 8 questions), `memo` (keep notes in a file) and `primes`. Their sources are in [apps/](apps/).
 > The shell handles redirection (`<`, `>`, `>>`) and pipes (through temporary files, running the stages one after another). `/dev/led` and `/dev/dip` can be read and written, and error messages follow common forms.
-> The operation manual is [docs/manual.md](docs/manual.md) (Japanese).
+> The operation manual is [docs/manual.md](docs/manual.md). To write an app, start from [docs/app-guide.md](docs/app-guide.md); to read or change the OS, from [docs/os-guide.md](docs/os-guide.md) (all in Japanese).
 > **Try it in your browser:** <https://rex0220.github.io/z80-lens/?mode=lrexos> (LrexOS mode, in Z80-Lens v2.0.0 or later). Press **Run**, then type `help` in the terminal. You can run the shell, look inside the OS, and export and import its files.
 > The specifications are in [docs/](docs/) (Japanese), starting from [docs/requirements.md](docs/requirements.md) and [docs/architecture.md](docs/architecture.md).
 > The baseline plan is [docs/LrexOS-development-plan-v0.4.md](docs/LrexOS-development-plan-v0.4.md) (Japanese).

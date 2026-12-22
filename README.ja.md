@@ -13,7 +13,7 @@ Linux や POSIX との互換ではなく、OS 全体を読んで、動かして�
 > OS と別にビルドした C のプログラム（LRX。小さな libc とリンクする）が、システムコールで動きます。初期 FS の `/bin` に外部コマンドの `hello`・`ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` があり、シェルは `/bin` からコマンドを探します。
 > `/bin` には、使って試し、ソースを読むための小さなサンプルアプリも 4 本あります: `led`（LED で数を数える）・`guess`（思い浮かべた数を 8 回の質問で当てる）・`memo`（メモをファイルに残す）・`primes`（素数を出す）。ソースは [apps/](apps/) にあります。
 > シェルは、リダイレクト（`<`・`>`・`>>`）とパイプ（一時ファイルを使い、段を順に実行する）を扱います。`/dev/led` と `/dev/dip` を読み書きできます。エラーの表示の形は、そろえています。
-> 使い方は [docs/manual.md](docs/manual.md)（操作マニュアル）にあります。
+> 使い方は [docs/manual.md](docs/manual.md)（操作マニュアル）にあります。アプリを作るときは [docs/app-guide.md](docs/app-guide.md)、OS の中を読む・変えるときは [docs/os-guide.md](docs/os-guide.md) が入口です。
 > **ブラウザーで試せます:** <https://rex0220.github.io/z80-lens/?mode=lrexos>（Z80-Lens v2.0.0 からの LrexOS モード）。**Run** を押して、ターミナルで `help` と打ってください。シェルを動かし、OS の中を見て、ファイルを Export・Import できます。
 > 仕様は [docs/](docs/) にあります。入口は [docs/requirements.md](docs/requirements.md)（要件）と [docs/architecture.md](docs/architecture.md)（全体の設計）です。
 > ベースラインの開発計画は [docs/LrexOS-development-plan-v0.4.md](docs/LrexOS-development-plan-v0.4.md) です。

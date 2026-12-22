@@ -19,7 +19,7 @@ static const uint8_t     modes[DEV_COUNT] = {O_READ, O_WRITE, O_READ | O_WRITE, 
 
 /*
  * 4.1 の表の、`/dev`・`/dev/<デバイス>`・`/dev/<無い名前>` の行（列は DEV_OP_*）。
- * 0 は、エラーにならないます（DEV_PATH_DIR か DEV_PATH_DEVICE + 番号を返す）。
+ * 0 は、エラーになりません（DEV_PATH_DIR か DEV_PATH_DEVICE + 番号を返す）。
  * `/dev/<デバイス>/…` は、どの列も ENOTDIR、`/dev/<無い名前>/…` は、どの列も ENOENT。
  */
 static const uint8_t errors[3][DEV_OPS] = {

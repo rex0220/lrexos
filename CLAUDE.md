@@ -6,7 +6,7 @@ AI（Claude Code など）と開発者が、このリポジトリで作業する
 
 LrexOS は、小型で、移植性があり、内部の動きを観察できる Unix ライクな OS（MIT ライセンス）。C を主とし、CPU に固有の部分だけをアセンブラで書く。最初のプラットフォームは、ブラウザーで動く Z80 のシミュレーター Z80-Lens（別のリポジトリ `rex0220/z80-lens`）。
 
-- **今の段階: Phase 6（v1.0.0）の Step 3**（2026-12-22 に着手。Phase 1〜5a は、タグ `v0.1.0`〜`v0.5.0`）。機能は足さず、見つけた誤りだけを直す。進め方は `docs/architecture.md` の AD-37: ①要件 TST-02 とテストの対応表と、足りないテスト → ②変異テストと異常系 → ③測定 → ④開発ガイド → ⑤Codex の最終レビュー → ⑥v1.0.0 の版と文書、Z80-Lens への試しの取り込み → ⑦公開と、Z80-Lens v2.2.0 での取り込み。今までの Phase の経過は、`docs/architecture.md` の 10 章・付録 B・変更履歴にある。段階が進んだら、この行を直す（短く保つ）。
+- **今の段階: Phase 6（v1.0.0）の Step 4**（2026-12-22 に着手。Phase 1〜5a は、タグ `v0.1.0`〜`v0.5.0`）。機能は足さず、見つけた誤りだけを直す。進め方は `docs/architecture.md` の AD-37: ①要件 TST-02 とテストの対応表と、足りないテスト → ②変異テストと異常系 → ③測定 → ④開発ガイド → ⑤Codex の最終レビュー → ⑥v1.0.0 の版と文書、Z80-Lens への試しの取り込み → ⑦公開と、Z80-Lens v2.2.0 での取り込み。今までの Phase の経過は、`docs/architecture.md` の 10 章・付録 B・変更履歴にある。段階が進んだら、この行を直す（短く保つ）。
 - 段階と完了条件は `docs/requirements.md` の 20 章。
 
 ## 文書の地図
@@ -22,6 +22,7 @@ LrexOS は、小型で、移植性があり、内部の動きを観察できる 
 | `docs/executable-format.md` | 実行形式 LRX、ローダーの検査 | `EF-` |
 | `docs/codex-review-prompt.md` | Codex に独立したレビューを頼む文 | — |
 | `docs/manual.md` | 操作マニュアル（利用者向け。正本ではない。`console` の例は `tests/z80/manual.test.ts` が確かめる。食い違ったらマニュアルを直す） | — |
+| `docs/app-guide.md`・`docs/os-guide.md` | 開発ガイド（アプリの作り方、OS の読み方と変え方。正本ではない。例と、参照するファイル・名前は `tests/z80/guide.test.ts` が確かめる。食い違ったらガイドを直す） | — |
 | `docs/gemini-handoff-*.md` | Gemini への報告と、決めてほしいこと（Phase の区切りごと） | — |
 | `docs/LrexOS-development-plan-v0.4.md` | 計画書（ベースライン。書き換えない） | — |
 | `docs/qiita-lrexos-spec.md` | Qiita 向けの仕様の紹介記事（正本ではない。食い違ったら記事を直す） | — |

@@ -21,9 +21,9 @@ import { parseIntelHex } from '@z80-lens/loader';
 
 const BUILD = new URL('../../build/', import.meta.url);
 
-/** build/ の Intel HEX を読む。OS は 0x0000 から動く。 */
-export function loadIhx(name: string): ProgramImage {
-  const result = parseIntelHex(readFileSync(new URL(name, BUILD), 'utf8'));
+/** build/（base を渡せば、そのディレクトリ）の Intel HEX を読む。OS は 0x0000 から動く。 */
+export function loadIhx(name: string, base: URL = BUILD): ProgramImage {
+  const result = parseIntelHex(readFileSync(new URL(name, base), 'utf8'));
   if (!result.ok) {
     throw new Error(`${name}: ${JSON.stringify(result.error)}`);
   }
@@ -74,6 +74,11 @@ export function hostFsWith(image: string = MINIMAL_FS_IMAGE): HostFs {
 }
 
 export interface MachineOptions {
+  /**
+   * OS のイメージ（lrexos.ihx）と記号の一覧（lrexos.noi）のあるディレクトリ（`/` で終わる URL）。省くと、build/。
+   * 変えた OS を別の場所に作って動かすときに使う（guide.test.ts）。
+   */
+  readonly build?: URL;
   /**
    * ボードの HostFS（lrexos モード）。省くと、hostFsWith() の HostFS をつなぐ。
    * 'none' は、HostFS をつながない（0x40〜0x4F を読むと 0xFF）。
@@ -149,7 +154,7 @@ export class LrexMachine {
   readonly board: Board;
   /** ボードにつないだ HostFS（ホスト側の入口で、中身を見たり変えたりする）。HostFS の無いボードでは undefined。 */
   readonly fs: HostFs | undefined;
-  readonly symbols = readNoi('lrexos.noi');
+  readonly symbols: ReadonlyMap<string, number>;
   /** 起動から今までに OS が出した文字。 */
   output = '';
   /** 起動から、最初の入力待ちまで。 */
@@ -173,6 +178,8 @@ export class LrexMachine {
   private lowestAppSp = APP_ARGS;
 
   constructor(options: MachineOptions = {}) {
+    const build = options.build ?? BUILD;
+    this.symbols = readNoi(new URL('lrexos.noi', build));
     this.trackStack = options.trackStack === true;
     this.waitAddress = this.symbol('_bios_console_rx_ready');
     const capacity = options.historyCapacity === undefined ? {} : { historyCapacity: options.historyCapacity };
@@ -193,7 +200,7 @@ export class LrexMachine {
       this.board = new Board({ mode: 'lrexos', hostFs: this.fs, ...capacity });
     }
     this.board.history.setRecording(false);
-    this.board.loadProgram(loadIhx('lrexos.ihx'));
+    this.board.loadProgram(loadIhx('lrexos.ihx', build));
     this.board.memory.load(KSTACK_START, new Array<number>(KSTACK_END - KSTACK_START).fill(STACK_FILL));
     options.beforeBoot?.(this.board);
     this.boot = this.run();

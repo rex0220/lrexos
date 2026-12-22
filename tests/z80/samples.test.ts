@@ -36,10 +36,10 @@ const GUESS_TEXT =
 const MEMO_TEXT = 'No memos yet. Try: memo buy milk\n';
 
 /** files を足した初期 FS で起動する。 */
-function boot(files: Readonly<Record<string, string>> = {}): LrexMachine {
+function boot(files: Readonly<Record<string, string | Uint8Array>> = {}): LrexMachine {
   const fs = hostFsWith(ROOTFS);
-  for (const [path, text] of Object.entries(files)) {
-    expect(fs.writeFile(path, bytes(text)).ok).toBe(true);
+  for (const [path, content] of Object.entries(files)) {
+    expect(fs.writeFile(path, typeof content === 'string' ? bytes(content) : content).ok).toBe(true);
   }
   return new LrexMachine({ hostFs: fs });
 }
@@ -89,19 +89,48 @@ function writes(machine: LrexMachine, app: CApp) {
   return { list, address: app.symbol('_lrx_write_all'), hook };
 }
 
-/** main の入口から終わりまでの、システムコールの間隔（lrx_syscall の入口から次の入口まで）の最大を測る。 */
+/** アプリが read（fd HL、buf DE、len スタック）を呼んだときの、FD と長さを集める。 */
+function reads(machine: LrexMachine, app: CApp) {
+  const list: { readonly fd: number; readonly length: number }[] = [];
+  const hooks = new Map([
+    [
+      app.symbol('_read'),
+      () => {
+        const state = machine.board.cpu.getState();
+        const [low = 0, high = 0] = machine.peek(state.SP + 2, 2);
+        list.push({ fd: (state.H << 8) | state.L, length: low | (high << 8) });
+      },
+    ],
+  ]);
+  return { hooks, list };
+}
+
+/**
+ * main の入口から、main が戻った所（OS の main_returned）までの、システムコールの間隔の最大を測る。間隔は、
+ * lrx_syscall の入口から次の入口まで。初めと終わり（最後の呼び出しから main が戻るまで）の区間も入れる。
+ */
 function silence(machine: LrexMachine, app: CApp) {
-  const seen = { calls: 0, longest: 0 };
+  const seen = { calls: 0, longest: 0, returned: 0 };
   let last = 0;
+  const measure = () => {
+    const now = machine.board.totalTStates;
+    seen.longest = Math.max(seen.longest, now - last);
+    last = now;
+  };
   const hooks = new Map([
     [app.symbol('_main'), () => void (last = machine.board.totalTStates)],
     [
       app.symbol('_lrx_syscall'),
       () => {
-        const now = machine.board.totalTStates;
         seen.calls++;
-        seen.longest = Math.max(seen.longest, now - last);
-        last = now;
+        measure();
+      },
+    ],
+    [
+      machine.symbol('main_returned'),
+      () => {
+        seen.returned++;
+        measure();
       },
     ],
   ]);
@@ -140,6 +169,7 @@ describe('led（SC-35。要件 8.3）', () => {
     expect(Math.max(...intervals)).toBeLessThanOrEqual(0.15 * MHZ_4);
     // 一巡りの間、システムコールを空けすぎない（SC-34）
     expect(seen.calls).toBeGreaterThan(256);
+    expect(seen.returned).toBe(0); // Ctrl-C で終わったので、main は戻らない
     expect(seen.longest).toBeLessThanOrEqual(MAX_SILENCE);
     expectNothingOpen(machine);
     // 続けて、ほかのコマンドが動く。LED はそのまま
@@ -250,7 +280,7 @@ describe('guess（SC-36。要件 8.3）', () => {
     expectNothingOpen(machine);
   });
 
-  it('答えをファイルとパイプからも読める。LF で終わらない最後の答えも 1 行。9 行目からは読まない', () => {
+  it('答えをファイルとパイプからも読める。LF で終わらない最後の答えも 1 行。1 バイトずつ読み、8 行目の LF より先は読まない', () => {
     const answers = dialogue(200).map(({ answer }) => answer);
     const questions = dialogue(200).map(({ asked }) => question(asked)).join('');
     const right = { output: `${GUESS_TEXT}${questions}Your number is 200.\n${PROMPT}`, status: 0 };
@@ -259,13 +289,42 @@ describe('guess（SC-36。要件 8.3）', () => {
       '/home/no-lf': answers.join('\n'),
       '/home/more': `${answers.join('\n')}\nY\n\n`,
     });
-    expect(runWithStatus(machine, 'guess < /home/answers')).toEqual(right);
-    expect(machine.board.leds.value).toBe(200);
-    expect(runWithStatus(machine, 'cat /home/answers | guess')).toEqual(right);
-    expect(runWithStatus(machine, 'guess < /home/no-lf')).toEqual(right);
-    expect(runWithStatus(machine, 'guess < /home/more')).toEqual(right);
+    // 8 行の「文字と LF」で、16 バイト。LF が無ければ、最後の 1 回はファイルの終わりを知る read
+    const sixteen = Array.from({ length: 16 }, () => ({ fd: 0, length: 1 }));
+    for (const line of ['guess < /home/answers', 'cat /home/answers | guess', 'guess < /home/no-lf', 'guess < /home/more']) {
+      const { hooks, list } = reads(machine, guess);
+      expect(runWithStatus(machine, line, hooks), line).toEqual(right);
+      expect(list, line).toEqual(sixteen);
+      expect(machine.board.leds.value).toBe(200);
+    }
     // 引数は無視する
     expect(runWithStatus(machine, 'guess 7 < /home/answers')).toEqual(right);
+    expectNothingOpen(machine);
+  });
+
+  it('NUL・0x80 以上のバイト・CR・とても長い行を含む行は、答えとしない。その後の答えで当てる', () => {
+    const [y, n, LF] = [0x79, 0x6e, 0x0a];
+    const wrong = [
+      [y, 0x00, LF],
+      [0x00, y, LF],
+      [0x00, LF],
+      [n, 0xff, LF],
+      [y | 0x80, LF], // 上のビットを落とすと y と n
+      [n | 0x80, LF],
+      [y, 0x0d, LF], // ファイルの中の CR は、ふつうの文字
+      [...Array.from({ length: 1000 }, () => y), LF], // tty の 1 行（127 文字）より長い
+      [...Array.from({ length: 257 }, () => y), LF], // 文字の数を 8 ビットで数えると、1 文字に見える
+    ];
+    const turns = dialogue(200);
+    const good = turns.flatMap(({ answer }) => [answer === 'y' ? y : n, LF]);
+    const machine = boot({ '/home/binary': Uint8Array.from([...wrong.flat(), ...good]) });
+    const { hooks, list } = reads(machine, guess);
+    expect(runWithStatus(machine, 'guess < /home/binary', hooks)).toEqual({
+      output: `${GUESS_TEXT}${`${question(128)}Please answer y or n.\n`.repeat(wrong.length)}${turns.map(({ asked }) => question(asked)).join('')}Your number is 200.\n${PROMPT}`,
+      status: 0,
+    });
+    expect(list).toHaveLength(wrong.flat().length + good.length);
+    expect(machine.board.leds.value).toBe(200);
     expectNothingOpen(machine);
   });
 
@@ -339,7 +398,7 @@ describe('memo（SC-37。要件 8.3）', () => {
     expectNothingOpen(machine);
   });
 
-  it('空きが足りないときは、前のメモと書けた分が残り、ENOSPC の文と 1（SC-37。FS-06）', () => {
+  it('空きが足りないときは、前のメモと書けた分が残り、ENOSPC の文と 1。空けた後のメモは、その行に続く（SC-37。FS-06）', () => {
     const machine = boot({ [MEMO]: 'first\n' });
     if (machine.fs !== undefined) {
       fillFs(machine.fs, 6);
@@ -349,6 +408,11 @@ describe('memo（SC-37。要件 8.3）', () => {
     // 空きが 0 になってからも、読める
     expect(runWithStatus(machine, 'memo x')).toEqual({ output: `memo: No space left on device\n${PROMPT}`, status: 1 });
     expect(runWithStatus(machine, 'memo')).toEqual({ output: `first\nbuy mi${PROMPT}`, status: 0 });
+    // 空きを作ると、次のメモは、LF の無い行の続きになる。その次からは、新しい行
+    expect(runWithStatus(machine, 'rm /home/fill0')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'memo next')).toEqual({ output: PROMPT, status: 0 });
+    expect(runWithStatus(machine, 'memo last')).toEqual({ output: PROMPT, status: 0 });
+    expect(fileText(machine, MEMO)).toBe('first\nbuy minext\nlast\n');
     expectNothingOpen(machine);
   });
 
@@ -380,7 +444,7 @@ describe('memo（SC-37。要件 8.3）', () => {
     expectNothingOpen(machine);
   });
 
-  it('書いている途中・読んでいる途中の Ctrl-C でも、FD とハンドルが残らない（EXE-06）', () => {
+  it('書いている途中・読んでいる途中の Ctrl-C でも、FD とハンドルが残らない（EXE-06）。次のメモは、途中までの行に続く（SC-37）', () => {
     const machine = boot();
     // 3 回目の lrx_write_all（"b" を書く所）で送る: "a " までが残る
     expect(runWithStatus(machine, 'memo a b', breakAt(machine, memo.symbol('_lrx_write_all'), 3))).toEqual({
@@ -389,6 +453,8 @@ describe('memo（SC-37。要件 8.3）', () => {
     });
     expect(fileText(machine, MEMO)).toBe('a ');
     expect(runWithStatus(machine, 'memo', breakAt(machine, memo.symbol('_read'), 1))).toEqual({ output: `^C\n${PROMPT}`, status: EINTR });
+    expect(runWithStatus(machine, 'memo next')).toEqual({ output: PROMPT, status: 0 });
+    expect(fileText(machine, MEMO)).toBe('a next\n');
     expectNothingOpen(machine);
   });
 });
@@ -446,6 +512,7 @@ describe('primes（SC-38。要件 8.3）', () => {
     expect(output).toBe(`${lines(sieve(32767))}${PROMPT}`);
     expect(status).toBe(0);
     expect(seen.calls).toBeGreaterThanOrEqual(3512);
+    expect(seen.returned).toBe(1); // 最後の素数を書いてから戻るまでも、測った
     expect(seen.longest).toBeLessThanOrEqual(MAX_SILENCE);
     expectNothingOpen(machine);
   });

@@ -14,7 +14,7 @@ Linux や POSIX との互換ではなく、OS 全体を読んで、動かして�
 > `/bin` には、使って試し、ソースを読むための小さなサンプルアプリも 4 本あります: `led`（LED で数を数える）・`guess`（思い浮かべた数を 8 回の質問で当てる）・`memo`（メモをファイルに残す）・`primes`（素数を出す）。ソースは [apps/](apps/) にあります。
 > シェルは、リダイレクト（`<`・`>`・`>>`）とパイプ（一時ファイルを使い、段を順に実行する）を扱います。`/dev/led` と `/dev/dip` を読み書きできます。エラーの表示の形は、そろえています。
 > 使い方は [docs/manual.md](docs/manual.md)（操作マニュアル）にあります。
-> ブラウザーの画面（Z80-Lens の LrexOS モード。シェルを動かし、OS の中を見て、ファイルを Export・Import する）は、できあがっていて、Z80-Lens v2.0.0 で公開します。それまでは、Z80-Lens の公開サイトに LrexOS モードはなく、下のヘッドレスのテストで動かします。
+> **ブラウザーで試せます:** <https://rex0220.github.io/z80-lens/?mode=lrexos>（Z80-Lens v2.0.0 からの LrexOS モード）。**Run** を押して、ターミナルで `help` と打ってください。シェルを動かし、OS の中を見て、ファイルを Export・Import できます。
 > 仕様は [docs/](docs/) にあります。入口は [docs/requirements.md](docs/requirements.md)（要件）と [docs/architecture.md](docs/architecture.md)（全体の設計）です。
 > ベースラインの開発計画は [docs/LrexOS-development-plan-v0.4.md](docs/LrexOS-development-plan-v0.4.md) です。
 

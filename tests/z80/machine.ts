@@ -88,6 +88,11 @@ export interface MachineOptions {
   readonly beforeBoot?: (board: Board) => void;
   /** 1 命令ずつ進めて、SP を記録する（スタックの測定に使う。遅い）。 */
   readonly trackStack?: boolean;
+  /**
+   * 実行の履歴に持つ命令の数。指定すると、起動して入力を待ったところから後を記録する（履歴の位置 0 が、その
+   * ところ）。省くと、記録しない（速い）。lrexos モードのボードだけ。
+   */
+  readonly historyCapacity?: number;
 }
 
 export interface RunResult {
@@ -170,9 +175,10 @@ export class LrexMachine {
   constructor(options: MachineOptions = {}) {
     this.trackStack = options.trackStack === true;
     this.waitAddress = this.symbol('_bios_console_rx_ready');
+    const capacity = options.historyCapacity === undefined ? {} : { historyCapacity: options.historyCapacity };
     if (options.devices !== undefined) {
-      if (options.hostFs !== undefined) {
-        throw new Error('devices (a cpm board) and hostFs (a lrexos board) cannot be used together');
+      if (options.hostFs !== undefined || options.historyCapacity !== undefined) {
+        throw new Error('devices (a cpm board) cannot be used with hostFs or historyCapacity (a lrexos board)');
       }
       this.board = new Board({ mode: 'cpm' });
       this.fs = undefined;
@@ -180,17 +186,20 @@ export class LrexMachine {
         this.board.io.attach(ports, device);
       }
     } else if (options.hostFs === 'none') {
-      this.board = new Board({ mode: 'lrexos' });
+      this.board = new Board({ mode: 'lrexos', ...capacity });
       this.fs = undefined;
     } else {
       this.fs = options.hostFs ?? hostFsWith();
-      this.board = new Board({ mode: 'lrexos', hostFs: this.fs });
+      this.board = new Board({ mode: 'lrexos', hostFs: this.fs, ...capacity });
     }
     this.board.history.setRecording(false);
     this.board.loadProgram(loadIhx('lrexos.ihx'));
     this.board.memory.load(KSTACK_START, new Array<number>(KSTACK_END - KSTACK_START).fill(STACK_FILL));
     options.beforeBoot?.(this.board);
     this.boot = this.run();
+    if (options.historyCapacity !== undefined) {
+      this.board.history.setRecording(true);
+    }
   }
 
   symbol(name: string): number {

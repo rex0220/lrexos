@@ -29,7 +29,7 @@ jobs:
         working-directory: lrexos
     steps:
       - name: lrexos を取り出す
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: lrexos
 
@@ -38,14 +38,14 @@ jobs:
         run: echo "z80_lens=$(cat z80-lens.ref)" >> "$GITHUB_OUTPUT"
 
       - name: Z80-Lens を、固定した SHA で取り出す
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: rex0220/z80-lens
           ref: ${{ steps.refs.outputs.z80_lens }}
           path: z80-lens
 
       - name: Node 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -53,7 +53,7 @@ jobs:
 
       - name: SDCC の配布物のキャッシュ
         id: sdcc-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/sdcc-download
           key: sdcc-${{ hashFiles('lrexos/tools/sdcc.sha256') }}
@@ -101,7 +101,7 @@ jobs:
 
       - name: 測定の記録と成果物を残す
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lrexos-build
           path: |

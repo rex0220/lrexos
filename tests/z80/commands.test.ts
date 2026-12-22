@@ -23,6 +23,7 @@ import {
   bytes,
   callReturn,
   failAt,
+  fileDigests,
   fillFs,
   readFile,
   recordHl,
@@ -317,10 +318,12 @@ describe('cat（要件 8.2、FS-06。docs/syscall.md の 8 章「cat・cp の写
     const data = Uint8Array.from({ length: 512 }, (_, index) => index & 0xff);
     const fs = programs({ '/home/data': data, '/home/out': [] });
     fillFs(fs, free);
+    const others = fileDigests(fs, ['/home/out']);
     const machine = boot(fs);
     replaceStdout(machine, '/home/out', O.WRITE);
     expect(runWithStatus(machine, 'cat /home/data')).toEqual({ output: `cat: No space left on device\n${PROMPT}`, status: 1 });
     expect(readFile(fs, '/home/out')).toEqual(data.slice(0, free));
+    expect(fileDigests(fs, ['/home/out'])).toEqual(others); // 元のファイルも、ほかのファイルも、変わらない
   });
 });
 
@@ -1079,6 +1082,7 @@ describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09�
       const data = Uint8Array.from({ length: 512 }, (_, index) => (index * 3) & 0xff);
       const fs = seven({ '/home/data': data });
       fillFs(fs, free);
+      const others = fileDigests(fs);
       const machine = boot(fs);
       const writes = recordHl(machine, cp, '_write');
       expect(runWithStatus(machine, 'cp /home/data /home/out', writes.hooks)).toEqual({
@@ -1086,6 +1090,7 @@ describe('Phase 4 Step 3 のコマンド（要件 8.2、CMD-03、FS-06、FS-09�
         status: 1,
       });
       expect(readFile(fs, '/home/out')).toEqual(data.slice(0, free));
+      expect(fileDigests(fs, ['/home/out'])).toEqual(others); // 元のファイルも、ほかのファイルも、変わらない
       // 先（FD 4）への短い write の後に、残りを書いて ENOSPC。FD 2 は lrx_perror の文
       expect(writes.values.filter((fd) => fd !== 2)).toEqual([4, 4]);
       expect(machine.fs?.handles()).toEqual([]);

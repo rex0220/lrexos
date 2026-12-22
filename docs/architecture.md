@@ -1,6 +1,6 @@
 # LrexOS 詳細設計書（全体構成）
 
-版 0.71（Phase 5a の完了）　2026-12-22
+版 0.72（Phase 6 の着手と Step 1）　2026-12-22
 
 ## 0. この文書について
 
@@ -844,6 +844,11 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - 対象の外: UTF-8 として正しくない名前（JSON にできない）、名前の中の `/`（Z80-Lens ではパスの区切り）、骨組みのディレクトリと同じパスのファイル（要件 FS-08 の道具だけの決まり）、親の無いエントリー（道具はディレクトリをたどって作るので、起きない）。
   - Z80-Lens は、CI では `z80-lens.ref` の SHA、手元では作業コピー（使う層が ref と違えば、`make link` が警告する。AD-17）。
 - lrexos のテストは、Z80-Lens の `src/core`・`src/loader`・`src/hostfs` を `@z80-lens/*` で import する（要件 REL-03。試作の `vitest.config.ts` と `tsconfig.json` の形）。
+- **通しの確かめ**（Phase 6 Step 1。付録 D で見つけた不足）:
+  - `tests/z80/acceptance.test.ts` は、初期 FS の本物のコマンドで、起動から複数の階層のファイルの操作まで、くり返しの後の資源の解放、`-` で始まる引数（11 本のすべて）を確かめる。
+  - `tests/z80/history.test.ts` は、シェルと外部コマンドが動いた記録（約 12.7 万命令）の中を行き来して、HostFS（ファイル・ハンドル・レジスタ・コマンドの数・変更の数）が動かず、CPU・メモリ・LED だけがその時の状態になることを確かめる。`LrexMachine` の `historyCapacity` を指定すると、起動の後から記録する（ほかのテストは、今までどおり記録しない）。変更の数（`HostFs.revision()`）は、Z80-Lens v2.0.0 からあるので、`z80-lens.ref` を v2.1.0（`99476f2`）に上げた。
+- **AD-38** 要件 TST-02 の 12 項目とテストの対応は、付録 D の表に書く。表のファイルとテストの名前が実在すること、12 項目のどれにも行があることを、`tests/tools/traceability.test.ts` が確かめる。
+  - 理由: v1.0.0 の完了条件が「TST-02 に合格」なので、どのテストが受け持つかを、人が追える形で残す。テストの名前を変えたときに、表が黙って古くなるのを防ぐ。
 - **AD-17** `@z80-lens/*` は `external/z80-lens/src/*` を指す。`external/z80-lens` は、`make link` が作るリンクとする（既定は隣の `../z80-lens`。`Z80_LENS_DIR` で変えられる）。手元では Z80-Lens の作業コピーを、CI では `z80-lens.ref` の SHA を隣に取り出したものを指す（6.2）。
   - `make link` は、テストが使う層（Phase 1 は `src/core`・`src/loader`。Phase 2 からは `src/hostfs` を足す）が `z80-lens.ref` のコミットと違うときに、警告を出す（止めない）。Z80-Lens の作業コピーが先へ進んでいても、使う層が同じなら警告は出ない。
   - 理由: Phase 2 からは 2 つのリポジトリを同時に直すので、手元では作業コピーをそのまま使えるほうがよい。固定した版での合格は、CI が確かめる。
@@ -862,7 +867,7 @@ HostFS（ERROR のポートにコード）→ bios_fs_*（負のエラー番号�
   - `build/size.txt`・`build/stack.txt` と OS のイメージを、CI の成果物として残す（要件 MSR-01）。
   - リポジトリは、2026-12-19（Phase 1 の Step 4 の後）に、GitHub に非公開（private）で置き、2026-12-22 に公開（public）にした（要件 REL-02）。
   - CI は、GitHub の上で、初めの push（コミット `98b89ed`）で通った（実測。1 分 1 秒）。環境は、ubuntu-24.04、SDCC 4.6.0（Linux 版。SHA-256 は一致）、cc は gcc 13.3.0、GNU Make 4.3、Node 24.22.3。結果は手元（macOS）と同じ: OS の大きさ 4,785 B、`make check` は OK、ホストのテストは 809 の確認で失敗 0、Vitest は 207 件が合格。
-  - 残っている注意: GitHub が、使っているアクション（`actions/checkout@v4` など）の Node 20 の廃止を知らせている（今は Node 24 で動いている）。アクションの新しい版が出たら、上げる。
+  - アクションは、Node 24 で動く版を使う（`checkout@v7`・`setup-node@v7`・`cache@v6`・`upload-artifact@v7`。Phase 6 Step 1 で v4 から上げた。GitHub が Node 20 の廃止を知らせていたため）。
 - **Z80-Lens**: 取り込んだ `os/lrexos/` の成果物で、起動と基本の操作の結合テストを行う。SDCC は使わない（要件 TST-03）。
 
 ## 7. Z80-Lens との統合
@@ -1007,7 +1012,15 @@ lrexos                                         Z80-Lens
 | 3 | `include/lrexos` の約束 → RST 08h の入口と振り分け → LRX と `lrx-builder` → ローダー → `crt0` と libc → `hello`・`ls`・`cat` → `fs-image`（`/bin` を入れた初期 FS） | ABI、システムコール、ポインタの検査、不正な LRX の拒否、資源の解放 |
 | 4 | リダイレクト → パイプ（AD-23、AD-24）→ `/dev` のデバイス → `ls -1`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` → エラーの統一 → 操作マニュアル | 要件 TST-02 の 2・3・4・7・9・11 |
 | 5a | `make check` に AB-09 の検査（Step 1）→ Z80-Lens の Stage 4b の要件と設計（Step 2）→ `make dist` とマニフェスト（AD-35）・VERSION 0.5.0・FS イメージの検査の一致のテスト（Step 3）→ Z80-Lens（別のブランチ）: 取り込み（Z-05）・結合テスト → `Workbench`・解説の層（Z-07）・履歴の容量（Z-10）→ モードと画面（Z-06）→ ファイルの画面 → 仕上げとブラウザーでの確認 → 受け入れ → サンプルアプリ 4 本（AD-36）と、取り込み直し・変わった所の確かめ直し → 公開（LrexOS を公開、main に入れて v2.0.0）→ 公開サイトでの確かめ（ここで Phase 5a を閉じる）。Z80-Lens の側の細部と順は、Z80-Lens の設計書 S4b-10 | 要件 TST-02 の 5・8・10、画面、FS イメージの検査の一致 |
-| 6 | 変異テスト、性能の測定、異常系、Codex 最終レビュー、README・開発ガイド、リリース | 要件 TST-02 のすべて |
+| 6 | 要件 TST-02 とテストの対応表、足りないテスト、`z80-lens.ref` を Z80-Lens v2.1.0 に（Step 1）→ 変異テストと異常系（Step 2）→ 測定（Step 3）→ 開発ガイド 2 冊と制約の文書（Step 4）→ Codex 最終レビュー（Step 5）→ v1.0.0 の版と文書、Z80-Lens への試しの取り込み（Step 6）→ 公開と、Z80-Lens v2.2.0 での取り込み（Step 7。ここで Phase 6 を閉じる）。進め方は AD-37 | 要件 TST-02 のすべて（付録 D） |
+
+- **AD-37** Phase 6（v1.0.0）は、次のとおり進める（2026-12-22 に、オーナーが勧める案を選んだ）。
+  - **機能を足さない。** 要件 2 章の機能は v0.5.0 までに入っている。Phase 6 で直すのは、見つかった誤りと、文書・テスト・ビルドだけとする。
+  - 変異テストは、OS の本体・libc・コマンドのソースをわざと壊し、テストが気づくかを見る。壊すスクリプトは、リポジトリに入れない（ソースを変えるたびに直すことになるため）。壊した所と結果を、本書に記録する。
+  - 開発ガイドは、日本語で 2 冊とする: `docs/app-guide.md`（アプリの作り方）と `docs/os-guide.md`（OS の読み方と変え方）。日本語と英語の両方を用意するのは、README だけ（要件 REL-08）。
+  - タグ `v1.0.0` の前に、配布物を手元の Z80-Lens に試しに取り込み、Z80-Lens の全テストを通す（タグの後に OS の誤りが見つかると、タグを付け直すことになるため）。
+  - GitHub Release に、`make dist` の 5 つのファイル（AD-35）を付ける。SDCC の無い人も、同じものを手に入れられる。リリースの文は、オーナーが読んでから公開する。
+  - 公開と同時に、GitHub のリポジトリの Website の欄に、Z80-Lens の公開サイトの LrexOS モードの URL を入れる。
 
 - **AD-34** 操作マニュアル（Phase 4。計画 Phase 4 の「操作マニュアル」）は、`docs/manual.md` に日本語で書く。正本ではない（設計書と食い違ったら、マニュアルを直す）。
   - 中身: 起動とプロンプト、行の入力、組み込みコマンドと外部コマンド、リダイレクトとパイプ、デバイス、エラーの文（AD-33）、制約。要件と設計書が「利用者向けの文書に書く」とした次の点を、すべて入れる: メモリの保護が無いこと（要件 MEM-06）、システムコールを呼ばないアプリは Ctrl-C で止まらず Reset で戻ること（CON-05）、Ctrl-C が先に打った文字も捨てること（CON-05。付録 B.3 の 2-M02 の意見）、パイプの v1.0 の動きと `cat a | cat > a`・パイプの実行中のアップロード（SH-07）、`grep` の 512 バイトの決まり（`syscall.md` SC-25）。Z80-Lens の画面での使い方（8 章。LrexOS モード・ターミナルの Ctrl+C と Ctrl+D・ファイルのパネル・Export と Import・いつ操作できるか・履歴と過去の位置）。
@@ -1101,6 +1114,8 @@ Phase 0 の設計書で決めずに残した項目は無い。0.1 でここに�
 | AD-34 | 操作マニュアルは `docs/manual.md` に日本語で書く。`console` の枠の例は、テストが初期 FS の OS に打って確かめる | 手で写した例の誤りを見つけ、OS の動きが変わったときに古さに気づける |
 | AD-35 | 配布物（`build/dist/`）は、`make dist` が、コミットした中身（HEAD のツリー）だけから一時のディレクトリで作り、マニフェストを付ける。`all` には含めない | マニフェストのコミットから、同じ成果物を作り直せる。作業の途中でも `make` が通る |
 | AD-36 | サンプルアプリは `apps/<名前>/<名前>.c` に置き、`APP_C` の既定を `apps/*/*.c` と `commands/*.c` にして、今のビルドと初期 FS の道で `/bin` に入れる。`readme.txt` に名前を 1 行足す。OS のイメージは変えない | 外部コマンドと置き場所で分かれる。増える仕組みが無い。`help` に出ないので、初めに読むファイルで知らせる |
+| AD-37 | Phase 6 は、機能を足さず、対応表 → 変異テストと異常系 → 測定 → 開発ガイド → Codex 最終レビュー → 試しの取り込み → 公開の順に進める。変異のスクリプトはリポジトリに入れない。GitHub Release に `make dist` の 5 つを付ける | 完了条件（TST-02 と 21 章）を、確かめてから公開する。タグの後に OS の誤りが見つかるのを避ける |
+| AD-38 | TST-02 の 12 項目とテストの対応を付録 D に書き、ファイルとテストの名前が実在することをテストが確かめる | どのテストが受け持つかを追える。名前を変えたときに表が古くならない |
 
 ## 付録 A. Phase 0 の技術検証の記録
 
@@ -2576,6 +2591,78 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 - `make check`、型検査、ホストのテスト（5,160 の確認で失敗 0）、Vitest（1,004 件。うち `samples.test.ts` 45 件）に、すべて合格した。
 - サンプルのソースをわざと変えた 25 とおり（`led` 5、`guess` 9、`memo` 6、`primes` 5。待ちの回数、255 の次、尋ね直しの数え方、EOF、追記、`close` のエラー、上限の境など）は、どれも `samples.test.ts` の 1 件以上が失敗した。
 
+## 付録 D. 要件 TST-02 とテストの対応
+
+要件 TST-02 の 12 項目を、どのテストが確かめているかの表（Phase 6 Step 1。AD-38）。`z80-lens/` で始まるパスは、Z80-Lens のリポジトリのもの。「」の中は、テストの名前（`describe` か `it`）の始まり。1 つの条件を多くのテストが確かめているときは、代表だけを書く。
+
+- 表のファイルと名前が実在することは、`tests/tools/traceability.test.ts` が確かめる（名前を変えたら、表も直す）。条件を本当に確かめているかは、変異テスト（Step 2）と Codex の最終レビュー（Step 5）で見る。
+- 2026-12-22 に 12 項目の文を 1 つずつテストと突き合わせ、足りなかった次の 4 つを足した。どれも、足したテストは初めから合格した（OS とコマンドの誤りは見つからなかった）。
+
+| 項目 | 足りなかったもの | 足したテスト |
+|---|---|---|
+| 1・2 | 起動から、複数の階層の作成・追記・写し・削除までを、絶対パス・相対パス・リダイレクトを混ぜて通すもの（それぞれの動きは確かめていた） | `tests/z80/acceptance.test.ts` |
+| 3 | 容量の不足で止まったときに、ほかのファイルが変わらないこと（書けた分だけを見ていた）。BIOS で、FS の空きが 255・256・257 B のとき（1 ファイルの上限だけを見ていた）。成功・失敗・パイプを、FD とハンドルの上限より多くくり返すこと | `tests/z80/bios-fs.test.ts`・`commands.test.ts`・`acceptance.test.ts` |
+| 7 | `-` で始まる引数を名前として扱うことを、11 本のすべてで（`cat`・`cp`・`mkdir`・`wc`・`hexdump`・`hello` は無かった） | `tests/z80/acceptance.test.ts` |
+| 8・9 | 本物の OS とコマンドが動いた記録の中の行き来（Z80-Lens の側は、手で組み立てた短いプログラムで確かめていた） | `tests/z80/history.test.ts` |
+
+足したテストが誤りに気づくことは、写しの中で 1 か所ずつ壊して確かめた（2026-12-22。22 か所。スクリプトはリポジトリに入れない。AD-37）。
+
+| 壊した所 | 数 | 気づいたテスト |
+|---|---|---|
+| `-` で始まる引数を、読み飛ばす・断る・オプションとして扱う（`cat`・`mkdir`・`rm`・`hexdump`・`wc`・`cp`・`grep`・`head`・`ls`） | 9 | `acceptance.test.ts` の項目 7 |
+| `>>` で空にする、パイプの一時ファイルを消さない、コマンドの後始末が FD 3 を閉じない | 3 | `acceptance.test.ts` の項目 1・2 と項目 3 |
+| ローダーが、LRX を開いたままにする（成功のとき、失敗のとき） | 2 | ホストのテスト（`test_program.c`・`test_shell.c`）。シェルから使うと、コマンドの後始末が閉じるので、失敗のときの誤りは `acceptance.test.ts` には見えない |
+| `cp` が、容量の不足で元のファイルを消す。BIOS が、途中までの書き込みをエラーにする | 2 | `commands.test.ts`、`bios-fs.test.ts` |
+| Z80-Lens で、LED を戻さない、過去の位置で門を閉じない、転送の途中のアップロードを断らない | 3 | `history.test.ts` |
+| テストの名前を変える、表のファイル名を変える、表の番号を変える | 3 | `traceability.test.ts` |
+
+- 後始末が FD 3 を閉じない誤りには、初めは気づかなかった。くり返す行の中に、ファイルを開いたまま終わるコマンドが無かったためで、`cp` で元と先に同じファイルを指定する行を足した（元を開いたまま `EBUSY` で終わる。SC-17）。
+- Step 1 の後の結果（手元。Z80-Lens は v2.1.0 と同じ層）: `make check`・型検査は合格、ホストのテストは 5,160 の検査、Vitest は 25 ファイルの 1,083 件が、すべて合格。CI のアクションの新しい版は、push するまで確かめられない。
+
+| 番号 | 条件 | テスト |
+|---|---|---|
+| 1 | 起動、起動の表示、プロンプト | `tests/z80/boot.test.ts`「起動（要件 BOOT-01〜BOOT-03）」、`tests/z80/acceptance.test.ts`「項目 1・2」、`z80-lens/tests/os/lrexos-shell.test.ts`「部品の初期 FS で起動して」 |
+| 1 | C プログラムの実行と、終わった後のシェルへの復帰 | `tests/z80/commands.test.ts`「hello（要件 8.2」、`tests/z80/program.test.ts`「シェルから実行する」、`tests/z80/abi.test.ts`「終わり方」 |
+| 2 | 作成・読み出し・削除、複数の階層、絶対パスと相対パス | `tests/z80/acceptance.test.ts`「絶対パス・相対パス・リダイレクトを混ぜて」、`tests/z80/kernel-fs.test.ts`「パスの解決」「ファイルとディレクトリ（本物の HostFS）」、`tests/z80/commands.test.ts`「rm・mkdir・uname」 |
+| 2 | リダイレクト | `tests/z80/shell.test.ts`「組み込みコマンドのリダイレクト」、`tests/z80/commands.test.ts`「外部コマンドのリダイレクト」 |
+| 3 | 続けて実行した後の資源の解放 | `tests/z80/acceptance.test.ts`「成功・失敗・パイプ・リダイレクトを」、`tests/z80/program.test.ts`「同じプログラムと別のプログラムを交互に」「後始末（AD-06」 |
+| 3 | 空きが 255・256・257 B のときの分けた書き込み。書けた長さが返り、ほかのファイルは残る | `tests/z80/bios-fs.test.ts`「1 ファイルの上限まで %i バイトのとき」「FS の空きが %i バイトのとき」、`tests/z80/commands.test.ts`「空きが %i バイトのとき、512 バイトのファイルは書けた分を残して、ENOSPC で 1 で終わる（FS-06）」 |
+| 3 | 途中で止まった `cp` が、エラーを出して 0 以外で終わる | `tests/z80/commands.test.ts`「空きが %i バイトのとき、512 バイトのファイルは書けた分を残して、ENOSPC で 1 で終わる（TST-02 の 3）」 |
+| 4 | 不正な実行形式の拒否 | `tests/z80/program.test.ts`「実行できないもの」「lrx-builder と OS の結果がそろう」 |
+| 4 | 不正なハンドルと FD の拒否 | `tests/z80/kernel-fs.test.ts`「SC-03: 番号が 8 以上」、`tests/z80/bios-fs.test.ts`「エラーの変換」、`tests/z80/syscall.test.ts`「番地の引数は、k_* の検査より先」 |
+| 4 | バイナリの読み書き | `tests/z80/kernel-fs.test.ts`「バイナリを書いて読み戻す」、`tests/z80/commands.test.ts`「%i バイトのバイナリを、そのまま写す」 |
+| 5 | 初期 FS の読み込み | `tests/z80/rootfs.test.ts`「初期 FS（build/rootfs.json）」、`z80-lens/tests/os/lrexos-shell.test.ts`「部品の初期 FS で起動して」 |
+| 5 | Import / Export の往復 | `z80-lens/tests/hostfs/image.test.ts`「往復」、`z80-lens/tests/os/lrexos-files.test.ts`「Import / Export の往復」、`z80-lens/tests/ui/model/workbench-lrexos-os.test.ts`「Export → 初期化 → Import で、もとに戻る」 |
+| 5 | 壊れた・大きすぎる・不正なパスのデータの拒否 | `z80-lens/tests/hostfs/image.test.ts`「読み込みの検査」、`z80-lens/tests/ui/panels/files-panel.test.tsx`「8 MiB を超えるファイルは」「Import の誤りは、種類ごとの文と」 |
+| 5 | Export していない変更の表示 | `z80-lens/tests/ui/model/workbench-lrexos-files.test.ts`「Export（exportFs）と、変更の基準」「変更の印が立つもの・立たないもの」、`z80-lens/tests/ui/panels/lrexos-app.test.tsx`「ページを離れる前の確かめ」、`z80-lens/tests/ui/panels/mode-shell-lrexos.test.tsx`「出る側に失うものがあれば」 |
+| 6 | 0・1・255・256・257 バイトの転送と、バイナリの一致 | `tests/z80/bios-fs.test.ts`「%i バイトを書いて、読み戻す」「長さ 0 は、HostFS に何も送らずに」、`z80-lens/tests/lrexos/transfer.test.ts`「ファイルの長さ %i バイト: OTIR で書き」 |
+| 6 | 短い READ と EOF | `tests/z80/bios-fs.test.ts`「短い READ はファイルの終わり」「ちょうど 256 バイトのファイル」、`z80-lens/tests/lrexos/transfer.test.ts`「短い READ」 |
+| 6 | 番地の上位（B レジスタ）の変化 | `z80-lens/tests/lrexos/transfer.test.ts`「番地の上位は、ポートの選択に関わらない: OTIR・INIR」 |
+| 7 | 外部コマンド 11 本 | `tests/z80/commands.test.ts`「hello（要件 8.2」「ls（要件 8.2」「cat（要件 8.2」「cp（SC-19」「rm・mkdir・uname」、`tests/z80/text-commands.test.ts`「grep（SC-25」「wc（SC-26」「head（SC-27」「hexdump（SC-28」 |
+| 7 | 組み込みコマンド 5 本 | `tests/z80/shell.test.ts`「help（要件 CMD-01」「echo（要件 CMD-01」「cd・pwd・プロンプト」「reboot（要件 BOOT-04」 |
+| 7 | 必要な ABI | `tests/z80/abi.test.ts`「入口（docs/abi-z80.md」「補助関数を直接呼ぶ」、`tests/z80/syscall.test.ts`「入口と、アプリの始まりと終わり」「引数のブロックと番号」 |
+| 7 | リダイレクト | `tests/z80/shell.test.ts`「組み込みコマンドのリダイレクト」、`tests/z80/commands.test.ts`「外部コマンドのリダイレクト」 |
+| 7 | `ls -1` と `head -n`、`-` で始まる引数、`grep` の終了コード | `tests/z80/commands.test.ts`「ls -1 とファイルの指定」、`tests/z80/text-commands.test.ts`「既定の 10 行」「一致・不一致・エラーの終了コード」、`tests/z80/acceptance.test.ts`「項目 7」 |
+| 8 | 記録済みの Step / Run と履歴の移動で、I/O が再発行されず、HostFS が変わらない | `z80-lens/tests/lrexos/history.test.ts`「lrexos モード: 記録の再生は、HostFS を動かさない」「lrexos モード: 転送の途中で履歴を行き来しても」、`tests/z80/history.test.ts`「記録した行の間を、行き来する」 |
+| 8 | 過去の位置からの新しい実行・分岐とホスト側の変更の拒否（core の API を直接呼ぶ経路を含む） | `z80-lens/tests/core/board/lrexos-mode.test.ts`「lrexos モードのボード: 過去の位置での操作（R1〜R12）」「lrexos モードのボード: 入口の棚卸し」、`z80-lens/tests/lrexos/history.test.ts`「lrexos モード: 過去の位置では、HostFS を進めない」、`z80-lens/tests/ui/model/workbench-lrexos-gate.test.ts`「入口ごとの扱い: 過去の位置」、`tests/z80/history.test.ts`「過去の位置からの新しい操作」 |
+| 8 | 転送の途中でのアップロードの拒否 | `z80-lens/tests/lrexos/host-change.test.ts`「5: 転送の途中（OTIR の途中）」「5: 転送の途中（INIR の途中）」、`tests/z80/history.test.ts`「HostFS の転送の途中（要件 HIS-05）」 |
+| 8 | 最新の位置への安全な復帰、全体の置き換えのときのリセット | `z80-lens/tests/lrexos/history.test.ts`「最新の位置へ戻れば、続きを実行できる」、`z80-lens/tests/lrexos/host-change.test.ts`「全体の置き換え（Import・初期化）の後」、`z80-lens/tests/os/lrexos-files.test.ts`「つないだサービスに Import すると」 |
+| 9 | LED と DIP スイッチの操作 | `tests/z80/kernel-fs.test.ts`「/dev/led と /dev/dip（docs/syscall.md」、`tests/z80/commands.test.ts`「/dev/led と /dev/dip をコマンドで使う」 |
+| 9 | 履歴による破損の防止 | `tests/z80/history.test.ts`「始めまで戻ると CPU・メモリ・LED が戻り」、`z80-lens/tests/core/history/history.test.ts`「History: 戻す・進める」 |
+| 9 | メモリの配置の検査 | `tests/tools/check-size.test.ts`「コードと定数の区間」「変数の区間」「領域の重なり」「実際のビルド」、`tests/tools/lrx-builder.test.ts`「検査（6.3 の表」 |
+| 10 | 標準モードと CP/M モードが変わらない | `z80-lens/tests/core/stage4a-compat.test.ts`「標準モード・CP/M モードの Board: 公開の reset() を通る」、`z80-lens/tests/core/board/lrexos-differential.test.ts`「lrexos モードと CP/M モードを、同じ操作の並びで比べる」、`z80-lens/tests/core/board/lrexos-mode.test.ts`「R12: 標準モード・CP/M モードは、今までどおり」、`z80-lens/tests/lrexos/unconnected.test.ts`「標準モード・CP/M モードのボードは、今までどおり」 |
+| 11 | 2 段・3 段・4 段以上、組み込みと外部の組み合わせ、最初の段の `<` と最後の段の `>`・`>>` | `tests/z80/commands.test.ts`「2 段・3 段・4 段」「最初の段の < と、最後の段の >・>>」 |
+| 11 | どの段も実行しない拒否（行の誤り、段の中の `cd` と `reboot`、`cat < a \| cat > a`） | `tests/z80/commands.test.ts`「行の誤り・段の中の cd と reboot」「cat a \| cat > a は」、`tests/z80/errors.test.ts`「lrex: <名前>: not allowed in a pipeline」 |
+| 11 | 前の段の失敗の後も次の段を実行し、Ctrl-C の後は実行しない（段の中、段と段の間） | `tests/z80/commands.test.ts`「前の段が失敗しても、次の段を実行する」「Ctrl-C（^C は 1 回だけで」 |
+| 11 | 一時ファイルと FD・ハンドルが残らない。`/tmp` の利用者のファイルを使わず、壊さない | `tests/z80/commands.test.ts`「2 段・3 段・4 段」「一時ファイルは、無い名前の最小を作り」「/tmp にある利用者のファイルは」、`tests/z80/acceptance.test.ts`「成功・失敗・パイプ・リダイレクトを」 |
+| 11 | 一時ファイルを作れないときの拒否 | `tests/z80/commands.test.ts`「一時ファイルを作れない: /tmp が無い」 |
+| 11 | 段のアプリから一時ファイルを守る（FD 0・1 を閉じた後も） | `tests/z80/commands.test.ts`「段のアプリは、使用中の一時ファイルを書くために開けず」、`tests/host/test_shell.c`「段のアプリは、使用中の一時ファイル」 |
+| 11 | 消せない一時ファイルのエラーと、`reboot` の後の `rm`（読む CLOSE と書く CLOSE の失敗を分ける） | `tests/z80/commands.test.ts`「読み終えた一時ファイル: 消せない文が」「書き終えた一時ファイル: 次の段は開けず」 |
+| 11 | 1 MiB の上限をまたぐ・ちょうど達する書き込み | `tests/z80/commands.test.ts`「前の段の書き込みが 1 MiB の%s」 |
+| 12 | `led`・`guess`・`memo`・`primes` の動き。終わった後に FD とハンドルが残らない | `tests/z80/samples.test.ts`「led（SC-35」「guess（SC-36」「memo（SC-37」「primes（SC-38」「4 本に共通」、`z80-lens/tests/os/lrexos-shell.test.ts`「サンプルアプリ」 |
+
+- 項目 10 は、上の代表のほかに、Z80-Lens の既存のテストのすべて（標準モードのサンプル・BASIC、CP/M モードの OS とコマンド、画面）が受け持つ。Z80-Lens の CI が、push のたびに動かす。
+
 ## 変更履歴
 
 | 版 | 日付 | 内容 |
@@ -2651,3 +2738,4 @@ OS のスタックの使用量（場面ごと。`build/stack.txt`。バイト。
 | 0.69 | 2026-12-22 | サンプルアプリの Codex のレビュー（付録 B.40。Critical 0・Major 2・Minor 5、すべて採用。全体の表は Z80-Lens の設計書 S4b-39）を反映した。直したのは、テストと文書だけ（`syscall.md` 0.27、`manual.md` 0.10）。本文の設計は変えていない |
 | 0.70 | 2026-12-22 | リポジトリを公開したことを、6.2 の CI の項に書いた（要件 0.24 の REL-02）。設計は変えていない |
 | 0.71 | 2026-12-22 | Phase 5a（v0.5.0）を閉じた。完了条件（要件 20 章。起動・ファイルの作成・Export・復元）は、Z80-Lens v2.0.0 の公開サイトで確かめた（Z80-Lens の設計書 S4b-41）。AD-13 と 7 章の版の表で、LrexOS v1.0.0 を取り込む Z80-Lens の版を、v2.1.0 から v2.2.0 に替えた（オーナーの判断） |
+| 0.72 | 2026-12-22 | Phase 6（v1.0.0）に着手した。進め方を AD-37 に、要件 TST-02 とテストの対応を付録 D と AD-38 に書いた。10 章の Phase 6 の行を、ステップの順に直した。6.1 に、足したテスト（`acceptance.test.ts`・`history.test.ts`・`traceability.test.ts`）を書いた。`z80-lens.ref` を Z80-Lens v2.1.0（`99476f2`）に上げ、CI のアクションを Node 24 の版にした（6.2）。OS・コマンド・初期 FS は変えていない |

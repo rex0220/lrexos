@@ -3,8 +3,9 @@
 // - 行を打って、出力と終了の値（program_exit に着いた時の HL）を得る（send・runWithStatus）。
 // - アプリの libc の関数の入口で止め、呼ばずに負の値を返したことにする（returnNow・failAt。本物の HostFS では
 //   起こせないエラーを起こす。docs/architecture.md の 6.1）。引数を集める（recordHl）。Ctrl-C を送る（breakAt）。
-// - HostFS の中身を読む（readFile・usedBytes）。容量を使い切る（fillFs）。
+// - HostFS の中身を読む（readFile・usedBytes）。すべてのファイルの写しを取る（fileDigests）。容量を使い切る（fillFs）。
 // - アプリの関数の中の call の戻り先を探す（callReturn。呼んだ関数の戻り値を、戻った所で読む）。
+import { createHash } from 'node:crypto';
 import { expect } from 'vitest';
 import { Kernel } from './kernel';
 import { LrexMachine, lf } from './machine';
@@ -171,4 +172,29 @@ export function fillFs(fs: HostFs, free = 0): void {
     fill -= size;
   }
   expect(usedBytes(fs)).toBe(HOST_FS_MAX_TOTAL_BYTES - free);
+}
+
+/**
+ * HostFS のすべてのファイルとディレクトリ（パス → ファイルは中身の SHA-256、ディレクトリは 'dir'）。操作の前と後を
+ * 比べて、ほかのファイルが変わっていないことを見る。except のパスは入れない。
+ */
+export function fileDigests(fs: HostFs, except: readonly string[] = [], path = '/'): Record<string, string> {
+  const list = fs.list(path);
+  if (!list.ok) {
+    throw new Error(`cannot list ${path}`);
+  }
+  const digests: Record<string, string> = {};
+  for (const entry of list.value) {
+    const child = `${path === '/' ? '' : path}/${entry.name}`;
+    if (except.includes(child)) {
+      continue;
+    }
+    if (entry.kind === 'directory') {
+      digests[child] = 'dir';
+      Object.assign(digests, fileDigests(fs, except, child));
+    } else {
+      digests[child] = createHash('sha256').update(readFile(fs, child)).digest('hex');
+    }
+  }
+  return digests;
 }

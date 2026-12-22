@@ -6,6 +6,7 @@
 import { HOST_FS_MAX_FILE_BYTES } from '@z80-lens/hostfs';
 import { describe, expect, it } from 'vitest';
 import { BUF, Bios, GUARD, O, RECORD, ScriptedHostFs, TYPE, errno, pattern, real, scripted } from './bios';
+import { fileDigests } from './commands';
 import { CALL_IX, LrexMachine, PROMPT, banner, lf } from './machine';
 
 /** HostFS のコマンドの番号（docs/hostfs-protocol.md の 4.1）。 */
@@ -115,6 +116,27 @@ describe('分けた転送の途中の失敗（docs/bios.md の BD-07。要件 FS
     const file = fileOf(machine, '/big');
     expect(file.length).toBe(HOST_FS_MAX_FILE_BYTES);
     expect(file.subarray(prefix.length)).toEqual(data.subarray(0, room));
+  });
+
+  it.each([255, 256, 257])('FS の空きが %i バイトのとき、512 バイトを書くと書けた分を返し、次は ENOSPC。ほかのファイルは変わらない（要件 TST-02 の 3）', (free) => {
+    const { machine, bios } = real();
+    const fs = machine.fs;
+    if (fs === undefined) {
+      throw new Error('no HostFS');
+    }
+    for (let index = 0; index < 4; index++) {
+      const size = HOST_FS_MAX_FILE_BYTES - (index === 3 ? free : 0);
+      putFile(machine, `/fill${index}`, pattern(size, index + 1));
+    }
+    const others = fileDigests(fs);
+    const data = pattern(512, 3);
+    machine.poke(BUF, data);
+    const handle = bios.open('/new', O.WRITE | O.CREATE);
+    expect(bios.write(handle, 512)).toBe(free);
+    expect(bios.write(handle, 1)).toBe(-errno('ENOSPC'));
+    expect(bios.close(handle)).toBe(0);
+    expect(fileOf(machine, '/new')).toEqual(data.subarray(0, free));
+    expect(fileDigests(fs, ['/new'])).toEqual(others);
   });
 
   it('READ の 2 回目が失敗したら、1 回目の分を返す。1 回目で失敗したらエラー', () => {

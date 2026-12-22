@@ -7,7 +7,7 @@ C 言語を主体とし、CPU 固有の部分だけをアセンブラで書き�
 最初の動作プラットフォームは、ブラウザーで動く Z80 シミュレーター [Z80-Lens](https://github.com/rex0220/z80-lens) です。
 Linux や POSIX との互換ではなく、OS 全体を読んで、動かして、変えて、観察できる規模を目指します。
 
-> **現在の状況: Phase 5a（v0.5.0）の途中。**
+> **現在の状況: Phase 5a（v0.5.0）完了。**
 > Z80-Lens の core の上（lrexos モードと HostFS）で起動し、起動の表示を出して、常駐シェルで `help`・`cd`・`pwd`・`echo`・`reboot` が動きます。
 > カーネルは、パスの解決、FD の表、`/dev`、HostFS のファイルの読み書きを持ちます。
 > OS と別にビルドした C のプログラム（LRX。小さな libc とリンクする）が、システムコールで動きます。初期 FS の `/bin` に外部コマンドの `hello`・`ls`・`cat`・`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump` があり、シェルは `/bin` からコマンドを探します。

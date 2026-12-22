@@ -6,7 +6,7 @@ LrexOS is a small Unix-like operating system written mainly in C, with assembly 
 Its first platform is [Z80-Lens](https://github.com/rex0220/z80-lens), a Z80 simulator that runs in the browser.
 The goal is not Linux or POSIX compatibility, but an OS small enough to read, run, change and observe as a whole.
 
-> **Status: Phase 5a (v0.5.0) in progress.**
+> **Status: Phase 5a (v0.5.0) complete.**
 > The OS boots on the Z80-Lens core (lrexos mode, with its HostFS), prints its banner and runs a resident shell with `help`, `cd`, `pwd`, `echo` and `reboot`.
 > The kernel resolves paths, keeps a file descriptor table, answers `/dev`, and reads and writes HostFS files.
 > C programs built separately from the OS (LRX files, linked with a small libc) run through system calls: the initial file system holds the external commands `hello`, `ls`, `cat`, `cp`, `rm`, `mkdir`, `uname`, `grep`, `wc`, `head` and `hexdump` in `/bin`, and the shell looks commands up there.

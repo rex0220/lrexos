@@ -29,7 +29,7 @@ C で書いた OS を、ブラウザーで動く Z80 のシミュレーター **
 - **Phase 2（v0.2.0）完了**: ファイルシステム（HostFS）。Z80-Lens の側（履歴の分岐の禁止、HostFS のサービス、lrexos モード）と、LrexOS の側（BIOS の転送、パスの解決、FD の表、`/dev`、`cd`・`pwd`）。
 - **Phase 3（v0.3.0）完了**: 外部プログラム。システムコールの入口、実行形式 LRX とローダー、crt0 と最小の libc、外部コマンドの `hello`・`ls`・`cat`、初期 FS。
 - **Phase 4（v0.4.0）完了**: シェルとコマンド。リダイレクト、パイプ（一時ファイルを使い、段を順に実行する）、`/dev/led`・`/dev/dip`、残りの外部コマンド（`cp`・`rm`・`mkdir`・`uname`・`grep`・`wc`・`head`・`hexdump`、`ls -1`）、エラーの表示の統一、操作マニュアル。
-- **Phase 5a（v0.5.0）進行中**: Z80-Lens の画面（LrexOS モード、ファイルのパネル、Import / Export）。サンプルアプリ 4 本（`led`・`guess`・`memo`・`primes`）も足し、Z80-Lens v2.0.0 で公開しました。<https://rex0220.github.io/z80-lens/?mode=lrexos> で動かせます。
+- **Phase 5a（v0.5.0）完了**: Z80-Lens の画面（LrexOS モード、ファイルのパネル、Import / Export）。サンプルアプリ 4 本（`led`・`guess`・`memo`・`primes`）も足し、Z80-Lens v2.0.0 で公開しました。<https://rex0220.github.io/z80-lens/?mode=lrexos> で動かせます。
 
 この記事の仕様は **v1.0.0 の完成形** です。まだ作っていない部分を含みます。
 :::
@@ -1202,7 +1202,7 @@ Z80-Lens の core に **門**（`BoardGate`）を置きます。Board が作っ�
 | 2 | v0.2.0 | HostFS、ファイル・ディレクトリ・ハンドル、BIOS の `INIR` / `OTIR`、FD、パスの解決、`cd`・`pwd`。Z80-Lens に lrexos モード（core）と分岐の禁止 | **完了** |
 | 3 | v0.3.0 | システムコール、ABI、LRX、ローダー、最小 libc、`argc`・`argv`、`hello`・`ls`・`cat` | **完了** |
 | 4 | v0.4.0 | リダイレクト、パイプ、デバイスファイル、外部コマンド 11 本、エラーの統一、操作マニュアル | **完了** |
-| 5a | v0.5.0 | Z80-Lens の lrexos モードの画面、ファイルの画面、Import / Export（Z80-Lens v2.0.0）、サンプルアプリ 4 本 | **進行中** |
+| 5a | v0.5.0 | Z80-Lens の lrexos モードの画面、ファイルの画面、Import / Export（Z80-Lens v2.0.0）、サンプルアプリ 4 本 | **完了** |
 | 6 | v1.0.0 | 結合・変異テスト、性能の測定、最終レビュー、開発ガイド、リリース | — |
 
 - Phase 2〜4 の Z80-Lens の変更は、lrexos モードを URL からも画面からも選べない形で入れました。公開サイトの利用者に見える動きが変わったのは、Z80-Lens v2.0.0 からです。

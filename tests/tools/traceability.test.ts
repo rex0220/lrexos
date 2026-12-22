@@ -48,12 +48,28 @@ function rowsOf(markdown: string): Row[] {
   });
 }
 
+/** 注釈だけの行を除いた行 */
+function codeLines(source: string): string[] {
+  return source.split('\n').filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line));
+}
+
 /**
- * その名前のテストが、ファイルにあって、動くか（注釈の中の名前は数えない。Codex 6C-m02）。
+ * 止めたテスト（it.skip・describe.skip・it.skip.each・it.todo など）と、ほかを止める it.only の行。
+ * 囲む describe や、何行にもわたる each の始まりで止めたものは、名前の行だけでは分からないので、
+ * 表のファイルには、1 つも無いことにする（Codex 6R1-m01）。
+ */
+function stopped(source: string): string[] {
+  return codeLines(source).filter((line) =>
+    /(?<![.\w])(?:describe|it|test|suite)(?:\.\w+)*\.(?:skip|skipIf|runIf|todo|only|fails)\b/.test(line),
+  );
+}
+
+/**
+ * その名前のテストが、ファイルにあるか（注釈の中の名前は数えない。Codex 6C-m02）。
  * TypeScript では、describe・it（と、その each）の名前の始まり。C では、TEST(名前) と RUN(名前) の両方。
  */
 function hasName(source: string, file: string, name: string): boolean {
-  const lines = source.split('\n').filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line));
+  const lines = codeLines(source);
   if (file.endsWith('.c')) {
     return lines.includes(`TEST(${name})`) && lines.some((line) => line.trim() === `RUN(${name});`);
   }
@@ -79,6 +95,7 @@ describe('TST-02 の対応表（docs/architecture.md の付録 D。要件 TST-02
       const path = `${root}${file.replace(/^z80-lens\//, 'external/z80-lens/')}`;
       expect(existsSync(path), `${file} がありません`).toBe(true);
       const source = readFileSync(path, 'utf8');
+      expect(stopped(source), `${file} に、止めたテストがあります`).toEqual([]);
       for (const name of names) {
         expect(hasName(source, file, name), `${file} に「${name}」で始まるテストがありません`).toBe(true);
       }
@@ -104,6 +121,28 @@ describe('テストの名前の見つけ方（Codex 6C-m02）', () => {
     ["  it('y と x の動き', () => {", false],
   ])('TypeScript: %s → %s', (line, found) => {
     expect(hasName(`import a from 'b';\n${line}\n`, 'a.test.ts', 'x の動き')).toBe(found);
+  });
+
+  it.each([
+    ["  it('x', () => {", false],
+    ["  it.each([", false],
+    ["describe.each(GUIDES)('x', () => {", false],
+    ["  // it.skip('x', () => {", false],
+    ['  bios_test_fs_inject(cases[index].skip);', false],
+    ["  submit.skip('x');", false],
+    ["  it.skip('x', () => {", true],
+    ['  it.skip.each([', true],
+    ['  it.each.skip([', true],
+    ["describe.skip('x', () => {", true],
+    ["describe.concurrent.skip('x', () => {", true],
+    ["  it.skipIf(isRoot)('x', () => {", true],
+    ["  it.runIf(isRoot)('x', () => {", true],
+    ["  it.todo('x');", true],
+    ["  it.only('x', () => {", true],
+    ["  it.fails('x', () => {", true],
+    ["  test.skip('x', () => {", true],
+  ])('止めたテスト: %s → %s', (line, found) => {
+    expect(stopped(`import a from 'b';\n${line}\n`)).toEqual(found ? [line] : []);
   });
 
   it.each([

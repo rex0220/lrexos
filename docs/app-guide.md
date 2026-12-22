@@ -1,6 +1,6 @@
 # LrexOS アプリの作り方
 
-版 0.2（Phase 6 Step 5。Codex の最終レビューの反映）　2026-12-22
+版 0.3（Phase 6 Step 5。Codex の差分のレビューの反映）　2026-12-22
 
 ## 0. この文書について
 
@@ -123,7 +123,7 @@ build/bin/upper.lrx: load 0x0100 entry 0x0100 image 1061 B bss 512 B stack 1024 
 
 ### 2.4 試す
 
-`upper.lrx` のまま置いたときは、`upper` を `upper.lrx` と読み替えてください。
+`.lrx` を付けたまま置いたときは、打つ名前を `upper.lrx` に読み替えてください（3.2 の `total` も同じです）。アプリが出すエラーの文の `upper:` は、変わりません。
 
 ```console
 lrex:/$ echo hello | upper
@@ -158,7 +158,7 @@ upper: No such file or directory
 
 ### 3.2 2 つ目の例: ディレクトリと数
 
-ディレクトリの中のファイルの数と、大きさの合計を出します。ディレクトリの読み方、32 ビットの数、数の表示の例です。
+ディレクトリの中のファイルの数と、大きさの合計を出します。ディレクトリの読み方、32 ビットの数、数の表示の例です。作り方と置き方は、2.2・2.3 と同じです。
 
 ```c
 /* apps/total/total.c: ディレクトリの中のファイルの数と、大きさの合計を出す */
@@ -359,7 +359,7 @@ Z80-Lens では、アプリの 1 命令ずつの動きを見られます。
    |---|---|
    | [tests/tools/build.test.ts](../tests/tools/build.test.ts)・[tests/tools/fs-image.test.ts](../tests/tools/fs-image.test.ts) | 初期 FS のファイルの一覧 |
    | [tests/z80/rootfs.test.ts](../tests/z80/rootfs.test.ts) | `ls /bin` の出力 |
-   | [tests/z80/manual.test.ts](../tests/z80/manual.test.ts) | マニュアル（[manual.md](manual.md)）の 4.2 の `ls /bin \| wc` の例 |
+   | [tests/z80/manual.test.ts](../tests/z80/manual.test.ts) | [manual.md](manual.md) の 4.2 の `ls /bin \| wc` の例 |
 
 4. アプリのテストを書くなら、[tests/z80/samples.test.ts](../tests/z80/samples.test.ts) が手本です。シェルに行を打ち、出力・終了コード・ファイルの中身を比べます。
 
@@ -369,3 +369,4 @@ Z80-Lens では、アプリの 1 命令ずつの動きを見られます。
 |---|---|---|
 | 0.1 | 2026-12-22 | 初版（Phase 6 Step 4。`architecture.md` の AD-41） |
 | 0.2 | 2026-12-22 | Codex の最終レビュー（`architecture.md` 付録 B.41 の 6D）を反映した。`upper` が標準出力を閉じて失敗を確かめる形（2.1・3.1）、初めに打つ行と、入力待ちの終わり方（2.3・2.4）、メモリの図の変数（5.1） |
+| 0.3 | 2026-12-22 | Codex の差分のレビュー（`architecture.md` 付録 B.42）を反映した。`.lrx` を付けたまま置いたときの読み替えを `total` にも書き（2.4・3.2）、マニュアルの節の書き方を、テストが確かめる形にそろえた（7 章） |
